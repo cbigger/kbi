@@ -1,0 +1,40 @@
+[kernel]
+agent_socket = "/run/kbi/kernel.sock"
+server_socket_dir = "/run/kbi/servers"
+pid_file = "/run/kbi/kernel.pid"
+log_level = "info"
+
+[boot]
+servers = [
+  "policy",
+  "registry",
+  "sampling",
+  "agent-gateway",
+  "core-fs",
+]
+
+[routing]
+namespace_separator = "/"
+tool_collision = "reject"
+
+[sampling]
+fallback_enabled = true
+default_budget_per_agent = 100000
+default_budget_per_server = 50000
+
+[security]
+policy_cache_ttl_secs = 300
+max_call_chain_depth = 5
+request_timeout_secs = 300
+sampling_timeout_secs = 60
+
+[tasks]
+enabled = true
+max_active_per_agent = 20
+max_active_per_server = 50
+default_timeout_secs = 3600
+
+[systemd]
+dbus_address = "unix:path=/run/dbus/system_bus_socket"
+unit_prefix = "kbi-mcp-"
+unit_directory = "/etc/systemd/system"
