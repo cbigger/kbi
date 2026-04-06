@@ -1,0 +1,7 @@
+[Unit]
+Description=Kernel Bound Intelligence Platform
+Documentation=https://github.com/kbi/kbi
+After=network.target
+
+[Install]
+WantedBy=multi-user.target

@@ -20,3 +20,8 @@ tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 bytes = { workspace = true }
+sd-notify = { workspace = true }
+zbus = { workspace = true }
+tracing-journald = { workspace = true }
+libc = { workspace = true }
+futures-lite = { workspace = true }

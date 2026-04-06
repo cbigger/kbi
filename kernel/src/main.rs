@@ -16,13 +16,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use config::KernelConfig;
-use jsonrpc::types::{Message, Request, RequestId, Response, RpcError};
-use mcp::{capabilities, handshake, protocol};
+use jsonrpc::types::{Message, Request, Response, RpcError};
+use mcp::{handshake, protocol};
 use router::aggregator;
 use router::dispatch::{self, DispatchAction};
 use router::id_map::IdMap;
@@ -37,32 +36,32 @@ struct Kernel {
     id_map: IdMap,
     /// Server name → write half of the connection to that server.
     server_writers: std::collections::HashMap<String, FramedWriter>,
+    /// D-Bus client for systemd integration (None when D-Bus is unavailable).
+    #[allow(dead_code)]
+    systemd_client: Option<systemd::SystemdClient>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Initialize tracing.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    info!("kbi-kernel starting");
-
-    // Load configuration.
+    // Load configuration first (errors go to stderr naturally).
     let config = match std::env::args().nth(1) {
         Some(path) => KernelConfig::load(Path::new(&path))
             .with_context(|| format!("loading config from {path}"))?,
         None => KernelConfig::load_or_default()?,
     };
 
+    // Initialize tracing with journald support when running under systemd.
+    systemd::journal::init_logging(&config.kernel.log_level);
+
+    info!("kbi-kernel starting");
     info!(
         agent_socket = %config.kernel.agent_socket,
         server_socket_dir = %config.kernel.server_socket_dir,
         "configuration loaded"
     );
+
+    // Notify systemd: not ready yet (boot sequence step 4).
+    systemd::notify::notify_booting();
 
     let routing_table = RoutingTable::new(config.routing.namespace_separator.clone());
 
@@ -71,11 +70,13 @@ async fn main() -> Result<()> {
         routing_table,
         id_map: IdMap::new(),
         server_writers: std::collections::HashMap::new(),
+        systemd_client: None,
     }));
 
     // Boot sequence: connect to each system server and perform MCP handshake.
     for server_name in &config.boot.servers {
         let socket_path = config.server_socket_path(server_name);
+        systemd::notify::notify_status(&format!("Booting: connecting to {server_name}..."));
         info!(server = %server_name, path = %socket_path, "connecting to system server");
 
         match connect_and_handshake_server(&socket_path, server_name, Arc::clone(&kernel)).await {
@@ -89,12 +90,66 @@ async fn main() -> Result<()> {
 
     info!("boot sequence complete, all system servers connected");
 
-    // Bind the agent listener socket.
+    // Connect to D-Bus for systemd integration (graceful failure).
+    let systemd_client = match systemd::SystemdClient::connect(&config.systemd.unit_prefix).await {
+        Ok(client) => {
+            // Subscribe to Manager signals so we can receive unit events.
+            if let Err(e) = client.subscribe().await {
+                warn!(error = %e, "failed to subscribe to systemd signals");
+            }
+
+            // Subscribe to unit state change events (boot sequence step 12).
+            match systemd::events::subscribe_unit_changes(
+                client.connection(),
+                client.unit_prefix(),
+            )
+            .await
+            {
+                Ok(mut events_rx) => {
+                    // Spawn a task to log unit state changes.
+                    // Phase 3+ will add real handling (reconnection, routing table updates).
+                    tokio::spawn(async move {
+                        while let Some(event) = events_rx.recv().await {
+                            info!(
+                                unit = %event.unit_name,
+                                active = %event.active_state,
+                                sub = %event.sub_state,
+                                "systemd unit state changed"
+                            );
+                        }
+                    });
+                }
+                Err(e) => {
+                    warn!(error = %e, "failed to subscribe to unit state changes");
+                }
+            }
+
+            Some(client)
+        }
+        Err(e) => {
+            warn!(error = %e, "D-Bus unavailable — running without systemd integration");
+            None
+        }
+    };
+
+    // Store D-Bus client in kernel state.
+    {
+        let mut k = kernel.lock().await;
+        k.systemd_client = systemd_client;
+    }
+
+    // Spawn watchdog task (no-op if not running under systemd).
+    let _watchdog_handle = systemd::notify::spawn_watchdog_task();
+
+    // Notify systemd: ready to accept connections (boot sequence step 13).
+    systemd::notify::notify_ready();
+
+    // Bind the agent listener socket (with socket activation support).
     let listener = socket::listener::bind_agent_listener(&config.kernel.agent_socket).await?;
 
     info!("accepting agent connections");
 
-    // Main accept loop.
+    // Main accept loop (boot sequence step 14).
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
@@ -224,7 +279,6 @@ async fn handle_server_messages(
 
         match msg {
             Message::Response(resp) => {
-                // Look up the ID mapping and forward to the originating agent.
                 let mut k = kernel.lock().await;
                 if let Some(pending) = k.id_map.remove(&resp.id) {
                     let response = Response {
@@ -238,7 +292,7 @@ async fn handle_server_messages(
                         agent_id = ?pending.agent_id,
                         "received response from server (agent forwarding not yet implemented)"
                     );
-                    let _ = response; // Will be forwarded in Phase 4.
+                    let _ = response;
                 } else {
                     warn!(
                         server = %server_name,
@@ -255,7 +309,6 @@ async fn handle_server_messages(
                 );
             }
             Message::Request(req) => {
-                // Server→client requests (sampling, elicitation) — Phase 8+.
                 info!(
                     server = %server_name,
                     method = %req.method,
@@ -275,11 +328,9 @@ async fn handle_agent_connection(
     let mut reader = FramedReader::new(read_half);
     let mut writer = FramedWriter::new(write_half);
 
-    // Perform MCP handshake as server.
     let client_info = handshake::handshake_as_server(&mut reader, &mut writer).await?;
     info!(client_info = %client_info, "agent connected");
 
-    // Main message loop for this agent.
     loop {
         let msg = match reader.read_message().await? {
             Some(msg) => msg,
@@ -297,7 +348,6 @@ async fn handle_agent_connection(
                 info!(method = %notif.method, "agent notification (routing not yet implemented)");
             }
             Message::Response(resp) => {
-                // Agent responses to server-initiated requests (sampling) — Phase 8.
                 info!(id = %resp.id, "agent response (sampling relay not yet implemented)");
             }
         }
@@ -317,7 +367,6 @@ async fn handle_agent_request(
 
     match action {
         DispatchAction::Initialize { request } => {
-            // Agent already went through handshake; duplicate initialize is an error.
             let resp = Response::error(
                 request.id,
                 RpcError::invalid_request("already initialized"),
@@ -333,7 +382,6 @@ async fn handle_agent_request(
         DispatchAction::AggregateToolsList { request } => {
             let k = kernel.lock().await;
             let mut result = aggregator::aggregate_tools(&k.routing_table);
-            // Append meta-tool definitions.
             if let Some(tools) = result.get_mut("tools").and_then(|t| t.as_array_mut()) {
                 tools.extend(meta_tools::meta_tool_definitions());
             }
@@ -365,7 +413,6 @@ async fn handle_agent_request(
                     meta_tools::handle_list_namespace_tools(&request, &k.routing_table)
                 }
                 dispatch::META_TOOL_READ_SKILL => {
-                    // read_skill needs to forward resources/read to the server — Phase 4.
                     Response::error(
                         request.id,
                         RpcError::internal_error("read_skill not yet implemented"),
@@ -383,21 +430,18 @@ async fn handle_agent_request(
         DispatchAction::ForwardToServer { server, mut request } => {
             let mut k = kernel.lock().await;
 
-            // Rewrite the request ID.
             let original_id = request.id.clone();
             let kernel_id = k.id_map.insert(
-                None, // agent_id — will be populated in Phase 4
+                None,
                 original_id.clone(),
                 server.clone(),
                 request.method.clone(),
             );
             request.id = kernel_id.clone();
 
-            // Forward to the server.
             match k.server_writers.get_mut(&server) {
                 Some(server_writer) => {
                     if let Err(e) = server_writer.write_message(&Message::Request(request)).await {
-                        // Remove the pending mapping on write failure.
                         warn!(server = %server, error = %e, "failed to forward request");
                         k.id_map.remove(&kernel_id);
                         let resp = Response::error(
@@ -407,8 +451,6 @@ async fn handle_agent_request(
                         drop(k);
                         writer.write_message(&Message::Response(resp)).await?;
                     }
-                    // Response will come back through handle_server_messages.
-                    // In Phase 4, we'll store the agent writer for forwarding.
                 }
                 None => {
                     let resp = Response::error(

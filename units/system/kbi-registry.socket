@@ -1,0 +1,12 @@
+[Unit]
+Description=KBI Registry Server Socket
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/servers/registry.sock
+SocketMode=0660
+SocketGroup=kbi-system
+FileDescriptorName=mcp
+
+[Install]
+WantedBy=kbi.target

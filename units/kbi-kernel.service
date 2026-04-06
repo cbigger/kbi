@@ -1,0 +1,36 @@
+[Unit]
+Description=KBI Kernel — MCP Message Router
+Documentation=https://github.com/kbi/kbi
+After=kbi-policy.socket kbi-registry.socket kbi-sampling.socket kbi-agent-gw.socket
+Requires=kbi-policy.socket kbi-registry.socket kbi-sampling.socket kbi-agent-gw.socket
+PartOf=kbi.target
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/kbi/kbi-kernel
+ConfigurationDirectory=kbi
+RuntimeDirectory=kbi kbi/servers
+StateDirectory=kbi
+User=kbi-kernel
+Group=kbi-system
+
+# Kernel needs access to all server sockets
+SupplementaryGroups=kbi-system
+
+# Kernel needs D-Bus for systemd control
+BusPolicy=*
+
+# Moderate sandboxing — kernel needs socket and dbus access
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictSUIDs=yes
+
+Restart=on-failure
+RestartSec=2
+WatchdogSec=30
+
+[Install]
+WantedBy=kbi.target

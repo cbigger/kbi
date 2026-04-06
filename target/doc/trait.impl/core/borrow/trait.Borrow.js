@@ -1,0 +1,9 @@
+(function() {
+    const implementors = Object.fromEntries([["zbus",[["impl <a class=\"trait\" href=\"https://doc.rust-lang.org/1.94.1/core/borrow/trait.Borrow.html\" title=\"trait core::borrow::Borrow\">Borrow</a>&lt;<a class=\"primitive\" href=\"https://doc.rust-lang.org/1.94.1/std/primitive.str.html\">str</a>&gt; for <a class=\"struct\" href=\"zbus/struct.Guid.html\" title=\"struct zbus::Guid\">Guid</a>&lt;'_&gt;",0],["impl <a class=\"trait\" href=\"https://doc.rust-lang.org/1.94.1/core/borrow/trait.Borrow.html\" title=\"trait core::borrow::Borrow\">Borrow</a>&lt;<a class=\"primitive\" href=\"https://doc.rust-lang.org/1.94.1/std/primitive.str.html\">str</a>&gt; for <a class=\"struct\" href=\"zbus/struct.OwnedGuid.html\" title=\"struct zbus::OwnedGuid\">OwnedGuid</a>",0],["impl&lt;'a&gt; <a class=\"trait\" href=\"https://doc.rust-lang.org/1.94.1/core/borrow/trait.Borrow.html\" title=\"trait core::borrow::Borrow\">Borrow</a>&lt;<a class=\"struct\" href=\"zbus/match_rule/struct.MatchRule.html\" title=\"struct zbus::match_rule::MatchRule\">MatchRule</a>&lt;'a&gt;&gt; for <a class=\"struct\" href=\"zbus/match_rule/struct.OwnedMatchRule.html\" title=\"struct zbus::match_rule::OwnedMatchRule\">OwnedMatchRule</a>",0],["impl&lt;'a&gt; <a class=\"trait\" href=\"https://doc.rust-lang.org/1.94.1/core/borrow/trait.Borrow.html\" title=\"trait core::borrow::Borrow\">Borrow</a>&lt;<a class=\"struct\" href=\"zbus/struct.Guid.html\" title=\"struct zbus::Guid\">Guid</a>&lt;'a&gt;&gt; for <a class=\"struct\" href=\"zbus/struct.OwnedGuid.html\" title=\"struct zbus::OwnedGuid\">OwnedGuid</a>",0]]]]);
+    if (window.register_implementors) {
+        window.register_implementors(implementors);
+    } else {
+        window.pending_implementors = implementors;
+    }
+})()
+//{"start":59,"fragment_lengths":[1545]}
