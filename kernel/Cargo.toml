@@ -25,3 +25,7 @@ zbus = { workspace = true }
 tracing-journald = { workspace = true }
 libc = { workspace = true }
 futures-lite = { workspace = true }
+serde_yaml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

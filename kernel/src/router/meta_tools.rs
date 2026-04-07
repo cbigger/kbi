@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
-use crate::jsonrpc::types::{Request, Response, RpcError};
+use crate::jsonrpc::types::{Request, RequestId, Response, RpcError};
+use crate::mcp::protocol;
 
 use super::dispatch::{META_TOOL_LIST_NAMESPACE, META_TOOL_READ_SKILL};
 use super::table::RoutingTable;
@@ -57,6 +58,49 @@ pub fn handle_list_namespace_tools(request: &Request, table: &RoutingTable) -> R
             }]
         }),
     )
+}
+
+/// Build a `resources/read` request to forward the `read_skill` meta-tool
+/// to the appropriate server.
+///
+/// Returns `(server_name, constructed_request)` for forwarding through the
+/// normal ID-mapping path, or an error response if the namespace is invalid.
+pub fn build_read_skill_request(
+    request: &Request,
+    table: &RoutingTable,
+    kernel_request_id: RequestId,
+) -> Result<(String, Request), Response> {
+    let namespace = request
+        .params
+        .as_ref()
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get("namespace"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if namespace.is_empty() {
+        return Err(Response::error(
+            request.id.clone(),
+            RpcError::invalid_params("missing required argument: namespace"),
+        ));
+    }
+
+    // Verify the namespace corresponds to a known server.
+    if table.tools_for_server(namespace).is_empty() {
+        return Err(Response::error(
+            request.id.clone(),
+            RpcError::invalid_params(format!("unknown namespace: {namespace}")),
+        ));
+    }
+
+    let skill_uri = format!("skill://{namespace}/SKILL.md");
+    let forwarded = Request::new(
+        kernel_request_id,
+        protocol::METHOD_RESOURCES_READ,
+        Some(json!({ "uri": skill_uri })),
+    );
+
+    Ok((namespace.to_string(), forwarded))
 }
 
 /// Build the tool definitions for the two kernel meta-tools.

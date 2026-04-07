@@ -8,13 +8,17 @@ use crate::socket::stream::{FramedReader, FramedWriter};
 use super::capabilities;
 use super::protocol;
 
-/// Perform the MCP handshake as a **server** (kernel ← agent).
+/// Perform the MCP handshake as a **server** (kernel <- agent).
 ///
 /// Expects the agent to send `initialize`, replies with capabilities,
 /// then waits for the `notifications/initialized` notification.
+///
+/// When `instructions` is `Some`, includes the MCP `instructions` field in the
+/// initialize result with structured namespace/tier metadata.
 pub async fn handshake_as_server(
     reader: &mut FramedReader,
     writer: &mut FramedWriter,
+    instructions: Option<&str>,
 ) -> Result<Value> {
     // 1. Read the agent's initialize request.
     let msg = reader
@@ -37,8 +41,11 @@ pub async fn handshake_as_server(
         "received initialize from agent"
     );
 
-    // 2. Send our initialize result.
-    let result = capabilities::initialize_result();
+    // 2. Send our initialize result (with instructions if provided).
+    let result = match instructions {
+        Some(text) => capabilities::initialize_result_with_instructions(text),
+        None => capabilities::initialize_result(),
+    };
     let response = Response::success(init_req.id, result);
     writer
         .write_message(&Message::Response(response))
@@ -61,7 +68,7 @@ pub async fn handshake_as_server(
     Ok(client_info)
 }
 
-/// Perform the MCP handshake as a **client** (kernel → server).
+/// Perform the MCP handshake as a **client** (kernel -> server).
 ///
 /// Sends `initialize` to the server, reads the result, then sends
 /// `notifications/initialized`.

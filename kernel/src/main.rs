@@ -12,21 +12,26 @@ mod socket;
 mod systemd;
 mod tasks;
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
+use boot::sequence::{SamplingProfile, TierConfig};
 use config::KernelConfig;
 use jsonrpc::types::{Message, Request, Response, RpcError};
-use mcp::{handshake, protocol};
-use router::aggregator;
 use router::dispatch::{self, DispatchAction};
 use router::id_map::IdMap;
 use router::meta_tools;
 use router::table::RoutingTable;
+use router::aggregator;
+use security::peercred;
+use security::request_gate::{self, GateDecision};
+use sessions::{AgentSession, ServerSession};
 use socket::stream::{FramedReader, FramedWriter};
 
 /// Shared kernel state.
@@ -34,11 +39,24 @@ struct Kernel {
     config: KernelConfig,
     routing_table: RoutingTable,
     id_map: IdMap,
-    /// Server name → write half of the connection to that server.
-    server_writers: std::collections::HashMap<String, FramedWriter>,
+    /// Server name -> write half of the connection to that server.
+    server_writers: HashMap<String, FramedWriter>,
+    /// Server name -> session metadata (capabilities, health, tool count).
+    server_sessions: HashMap<String, ServerSession>,
+    /// Agent ID counter.
+    next_agent_id: AtomicU64,
+    /// Agent ID -> write half for forwarding responses.
+    agent_writers: HashMap<u64, FramedWriter>,
+    /// Agent ID -> session state (identity, permissions).
+    agent_sessions: HashMap<u64, AgentSession>,
     /// D-Bus client for systemd integration (None when D-Bus is unavailable).
     #[allow(dead_code)]
     systemd_client: Option<systemd::SystemdClient>,
+    /// Sampling profiles loaded at boot (enforcement is Phase 8).
+    #[allow(dead_code)]
+    sampling_profiles: Vec<SamplingProfile>,
+    /// Tier config loaded at boot.
+    tier_config: Option<TierConfig>,
 }
 
 #[tokio::main]
@@ -64,31 +82,51 @@ async fn main() -> Result<()> {
     systemd::notify::notify_booting();
 
     let routing_table = RoutingTable::new(config.routing.namespace_separator.clone());
+    let id_map = IdMap::new();
+
+    // Boot sequence: connect to each system server and perform MCP handshake.
+    // Populates routing table from tools/list responses (steps 5-9).
+    let mut rt = routing_table;
+    let boot_result = boot::run_boot_sequence(&config, &mut rt, &id_map).await?;
 
     let kernel = Arc::new(Mutex::new(Kernel {
         config: config.clone(),
-        routing_table,
-        id_map: IdMap::new(),
-        server_writers: std::collections::HashMap::new(),
+        routing_table: rt,
+        id_map,
+        server_writers: boot_result.writers,
+        server_sessions: boot_result.sessions,
+        next_agent_id: AtomicU64::new(1),
+        agent_writers: HashMap::new(),
+        agent_sessions: HashMap::new(),
         systemd_client: None,
+        sampling_profiles: Vec::new(),
+        tier_config: None,
     }));
 
-    // Boot sequence: connect to each system server and perform MCP handshake.
-    for server_name in &config.boot.servers {
-        let socket_path = config.server_socket_path(server_name);
-        systemd::notify::notify_status(&format!("Booting: connecting to {server_name}..."));
-        info!(server = %server_name, path = %socket_path, "connecting to system server");
-
-        match connect_and_handshake_server(&socket_path, server_name, Arc::clone(&kernel)).await {
-            Ok(()) => info!(server = %server_name, "system server ready"),
-            Err(e) => {
-                error!(server = %server_name, error = %e, "failed to connect to system server");
-                return Err(e).with_context(|| format!("boot failed: {server_name}"));
+    // Spawn reader tasks for each system server.
+    for (name, reader) in boot_result.readers {
+        let kernel_clone = Arc::clone(&kernel);
+        let server_name = name.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_server_messages(&server_name, reader, kernel_clone).await {
+                warn!(server = %server_name, error = %e, "server reader task ended");
             }
-        }
+        });
     }
 
-    info!("boot sequence complete, all system servers connected");
+    // Load sampling profiles (arch doc step 10).
+    let sampling_profiles =
+        boot::load_sampling_profiles(Path::new("/etc/kbi/sampling"));
+
+    // Load tier config (arch doc step 11).
+    let tier_config = boot::load_tier_config(Path::new("/etc/kbi/tiers.yaml"));
+
+    // Store loaded configs in kernel state.
+    {
+        let mut k = kernel.lock().await;
+        k.sampling_profiles = sampling_profiles;
+        k.tier_config = tier_config;
+    }
 
     // Connect to D-Bus for systemd integration (graceful failure).
     let systemd_client = match systemd::SystemdClient::connect(&config.systemd.unit_prefix).await {
@@ -167,98 +205,6 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Connect to a backend server, perform MCP handshake, and populate the routing table.
-async fn connect_and_handshake_server(
-    socket_path: &str,
-    server_name: &str,
-    kernel: Arc<Mutex<Kernel>>,
-) -> Result<()> {
-    let stream = socket::connector::connect_to_server(socket_path, 10).await?;
-    let (read_half, write_half) = stream.into_split();
-    let mut reader = FramedReader::new(read_half);
-    let mut writer = FramedWriter::new(write_half);
-
-    // MCP handshake as client.
-    let request_id = {
-        let k = kernel.lock().await;
-        k.id_map.next_id()
-    };
-    let server_info =
-        handshake::handshake_as_client(&mut reader, &mut writer, request_id).await?;
-
-    info!(
-        server = %server_name,
-        info = %server_info,
-        "handshake complete with server"
-    );
-
-    // Fetch the server's tool list.
-    let tools_request_id = {
-        let k = kernel.lock().await;
-        k.id_map.next_id()
-    };
-    let tools_req = Request::new(
-        tools_request_id.clone(),
-        protocol::METHOD_TOOLS_LIST,
-        Some(serde_json::json!({})),
-    );
-    writer
-        .write_message(&Message::Request(tools_req))
-        .await
-        .context("failed to send tools/list")?;
-
-    let tools_response = reader
-        .read_message()
-        .await?
-        .context("server closed before tools/list response")?;
-
-    let tools = match tools_response {
-        Message::Response(resp) if resp.id == tools_request_id => {
-            if let Some(err) = resp.error {
-                warn!(
-                    server = %server_name,
-                    error = %err.message,
-                    "tools/list returned error"
-                );
-                vec![]
-            } else {
-                resp.result
-                    .and_then(|r| r.get("tools").cloned())
-                    .and_then(|t| t.as_array().cloned())
-                    .unwrap_or_default()
-            }
-        }
-        other => {
-            warn!(server = %server_name, msg = ?other, "unexpected response to tools/list");
-            vec![]
-        }
-    };
-
-    info!(
-        server = %server_name,
-        tool_count = tools.len(),
-        "registered server tools"
-    );
-
-    // Register in routing table and store the writer.
-    {
-        let mut k = kernel.lock().await;
-        k.routing_table.register_tools(server_name, tools);
-        k.server_writers.insert(server_name.to_string(), writer);
-    }
-
-    // Spawn a task to read messages from this server (responses, notifications).
-    let kernel_clone = kernel;
-    let name = server_name.to_string();
-    tokio::spawn(async move {
-        if let Err(e) = handle_server_messages(&name, reader, kernel_clone).await {
-            warn!(server = %name, error = %e, "server reader task ended");
-        }
-    });
-
-    Ok(())
-}
-
 /// Read loop for messages coming from a backend server.
 async fn handle_server_messages(
     server_name: &str,
@@ -271,8 +217,38 @@ async fn handle_server_messages(
             None => {
                 info!(server = %server_name, "server connection closed");
                 let mut k = kernel.lock().await;
-                k.routing_table.remove_server(server_name);
+                let k = &mut *k; // reborrow to allow disjoint field access
+                let orphaned = sessions::lifecycle::handle_server_disconnect(
+                    server_name,
+                    &mut k.routing_table,
+                    &mut k.id_map,
+                    &mut k.server_sessions,
+                );
                 k.server_writers.remove(server_name);
+
+                // Send error responses to agents with orphaned requests.
+                for (_, pending) in orphaned {
+                    if let Some(agent_id) = pending.agent_id {
+                        if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                            let resp = Response::error(
+                                pending.original_id,
+                                RpcError::internal_error(format!(
+                                    "server {server_name} disconnected"
+                                )),
+                            );
+                            if let Err(e) =
+                                writer.write_message(&Message::Response(resp)).await
+                            {
+                                warn!(
+                                    agent_id = agent_id,
+                                    error = %e,
+                                    "failed to send disconnect error to agent"
+                                );
+                            }
+                        }
+                    }
+                }
+
                 return Ok(());
             }
         };
@@ -285,14 +261,37 @@ async fn handle_server_messages(
                         id: pending.original_id,
                         ..resp
                     };
-                    // In Phase 1 we log; agent forwarding comes in Phase 4.
-                    info!(
-                        server = %server_name,
-                        method = %pending.method,
-                        agent_id = ?pending.agent_id,
-                        "received response from server (agent forwarding not yet implemented)"
-                    );
-                    let _ = response;
+
+                    match pending.agent_id {
+                        Some(agent_id) => {
+                            if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                                if let Err(e) =
+                                    writer.write_message(&Message::Response(response)).await
+                                {
+                                    warn!(
+                                        server = %server_name,
+                                        agent_id = agent_id,
+                                        error = %e,
+                                        "failed to forward response to agent"
+                                    );
+                                }
+                            } else {
+                                warn!(
+                                    server = %server_name,
+                                    agent_id = agent_id,
+                                    "agent disconnected before response arrived"
+                                );
+                            }
+                        }
+                        None => {
+                            // Boot-time request with no agent — log only.
+                            info!(
+                                server = %server_name,
+                                method = %pending.method,
+                                "received response for kernel-internal request"
+                            );
+                        }
+                    }
                 } else {
                     warn!(
                         server = %server_name,
@@ -324,40 +323,167 @@ async fn handle_agent_connection(
     stream: tokio::net::UnixStream,
     kernel: Arc<Mutex<Kernel>>,
 ) -> Result<()> {
+    // 1. Extract peer credentials before splitting the stream.
+    let creds = peercred::extract(&stream)
+        .context("failed to extract peer credentials")?;
+
+    info!(
+        uid = creds.uid,
+        gid = creds.gid,
+        pid = creds.pid,
+        "agent connection: peer credentials extracted"
+    );
+
+    // 2. Split stream for bidirectional I/O.
     let (read_half, write_half) = stream.into_split();
     let mut reader = FramedReader::new(read_half);
     let mut writer = FramedWriter::new(write_half);
 
-    let client_info = handshake::handshake_as_server(&mut reader, &mut writer).await?;
-    info!(client_info = %client_info, "agent connected");
+    // 3. Resolve username from uid.
+    let username = peercred::resolve_username(creds.uid);
+    if let Some(ref name) = username {
+        info!(uid = creds.uid, username = %name, "resolved agent username");
+    }
 
+    // 4. Resolve permitted servers and generate instructions.
+    let (instructions, permitted_servers) = {
+        let k = kernel.lock().await;
+        let server_names: Vec<&str> = k.server_sessions.keys().map(|s| s.as_str()).collect();
+
+        // Resolve which servers this agent can access via Unix group membership.
+        let mut permitted = match &username {
+            Some(name) => peercred::resolve_permitted_servers(name, creds.gid, &server_names),
+            None => std::collections::HashSet::new(),
+        };
+
+        // Dev-mode escape hatch: if the connecting uid matches the kernel's own uid,
+        // grant access to all servers. This allows local development without kbi-server-* groups.
+        let kernel_uid = unsafe { libc::getuid() };
+        if creds.uid == kernel_uid && permitted.is_empty() {
+            warn!(
+                uid = creds.uid,
+                "dev mode: agent has same uid as kernel, granting access to all servers"
+            );
+            for name in &server_names {
+                permitted.insert(name.to_string());
+            }
+        }
+
+        info!(
+            uid = creds.uid,
+            username = username.as_deref().unwrap_or("?"),
+            permitted_count = permitted.len(),
+            "agent permissions resolved"
+        );
+
+        // Generate the instructions metadata for the initialize response.
+        let instructions = mcp::capabilities::generate_instructions(
+            &k.routing_table,
+            k.tier_config.as_ref(),
+            username.as_deref(),
+            &permitted,
+        );
+
+        (instructions, permitted)
+    };
+
+    // 5. Perform MCP handshake with instructions.
+    let client_info = mcp::handshake::handshake_as_server(
+        &mut reader,
+        &mut writer,
+        Some(&instructions),
+    ).await?;
+
+    // 6. Assign agent ID and store session state.
+    let agent_id = {
+        let k = kernel.lock().await;
+        k.next_agent_id.fetch_add(1, Ordering::Relaxed)
+    };
+
+    let session = AgentSession::new(agent_id, creds, username, permitted_servers);
+    info!(agent_id = agent_id, client_info = %client_info, session = %session, "agent connected");
+
+    {
+        let mut k = kernel.lock().await;
+        k.agent_sessions.insert(agent_id, session);
+        k.agent_writers.insert(agent_id, writer);
+    }
+
+    // 7. Enter the read loop.
+    let result = agent_read_loop(&mut reader, agent_id, &kernel).await;
+
+    // 8. Clean up on disconnect.
+    {
+        let mut k = kernel.lock().await;
+        k.agent_writers.remove(&agent_id);
+        k.agent_sessions.remove(&agent_id);
+        let orphaned = k.id_map.remove_by_agent(agent_id);
+        if !orphaned.is_empty() {
+            warn!(
+                agent_id = agent_id,
+                orphaned_requests = orphaned.len(),
+                "agent disconnected with pending requests"
+            );
+        }
+    }
+
+    info!(agent_id = agent_id, "agent disconnected");
+    result
+}
+
+/// Read messages from an agent and dispatch them.
+async fn agent_read_loop(
+    reader: &mut FramedReader,
+    agent_id: u64,
+    kernel: &Arc<Mutex<Kernel>>,
+) -> Result<()> {
     loop {
         let msg = match reader.read_message().await? {
             Some(msg) => msg,
-            None => {
-                info!("agent disconnected");
-                return Ok(());
-            }
+            None => return Ok(()),
         };
 
         match msg {
             Message::Request(request) => {
-                handle_agent_request(request, &mut writer, &kernel).await?;
+                handle_agent_request(request, agent_id, kernel).await?;
             }
             Message::Notification(notif) => {
-                info!(method = %notif.method, "agent notification (routing not yet implemented)");
+                info!(
+                    agent_id = agent_id,
+                    method = %notif.method,
+                    "agent notification (routing not yet implemented)"
+                );
             }
             Message::Response(resp) => {
-                info!(id = %resp.id, "agent response (sampling relay not yet implemented)");
+                info!(
+                    agent_id = agent_id,
+                    id = %resp.id,
+                    "agent response (sampling relay not yet implemented)"
+                );
             }
         }
     }
 }
 
+/// Write a response to an agent by ID (acquires kernel lock).
+async fn write_to_agent(
+    kernel: &Arc<Mutex<Kernel>>,
+    agent_id: u64,
+    response: Response,
+) -> Result<()> {
+    let mut k = kernel.lock().await;
+    if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+        writer.write_message(&Message::Response(response)).await?;
+    } else {
+        warn!(agent_id = agent_id, "agent gone before response could be sent");
+    }
+    Ok(())
+}
+
 /// Dispatch a single agent request.
 async fn handle_agent_request(
     request: Request,
-    writer: &mut FramedWriter,
+    agent_id: u64,
     kernel: &Arc<Mutex<Kernel>>,
 ) -> Result<()> {
     let action = {
@@ -371,68 +497,222 @@ async fn handle_agent_request(
                 request.id,
                 RpcError::invalid_request("already initialized"),
             );
-            writer.write_message(&Message::Response(resp)).await?;
+            write_to_agent(kernel, agent_id, resp).await?;
         }
 
         DispatchAction::Ping { request } => {
             let resp = Response::success(request.id, serde_json::json!({}));
-            writer.write_message(&Message::Response(resp)).await?;
+            write_to_agent(kernel, agent_id, resp).await?;
         }
 
         DispatchAction::AggregateToolsList { request } => {
             let k = kernel.lock().await;
-            let mut result = aggregator::aggregate_tools(&k.routing_table);
-            if let Some(tools) = result.get_mut("tools").and_then(|t| t.as_array_mut()) {
-                tools.extend(meta_tools::meta_tool_definitions());
-            }
+
+            // Get the agent's session for tier-filtered aggregation.
+            let result = match k.agent_sessions.get(&agent_id) {
+                Some(session) => {
+                    let mut result = aggregator::aggregate_tools_for_agent(
+                        &k.routing_table,
+                        k.tier_config.as_ref(),
+                        session.username.as_deref(),
+                        &session.permitted_servers,
+                    );
+                    // Append meta-tool definitions (always visible).
+                    if let Some(tools) = result.get_mut("tools").and_then(|t| t.as_array_mut()) {
+                        tools.extend(meta_tools::meta_tool_definitions());
+                    }
+                    result
+                }
+                None => {
+                    // No session (shouldn't happen) — fall back to full list.
+                    let mut result = aggregator::aggregate_tools(&k.routing_table);
+                    if let Some(tools) = result.get_mut("tools").and_then(|t| t.as_array_mut()) {
+                        tools.extend(meta_tools::meta_tool_definitions());
+                    }
+                    result
+                }
+            };
+
             let resp = Response::success(request.id, result);
             drop(k);
-            writer.write_message(&Message::Response(resp)).await?;
+            write_to_agent(kernel, agent_id, resp).await?;
         }
 
         DispatchAction::AggregateResourcesList { request } => {
             let k = kernel.lock().await;
-            let result = aggregator::aggregate_resources(&k.routing_table);
+
+            let result = match k.agent_sessions.get(&agent_id) {
+                Some(session) => aggregator::aggregate_resources_for_agent(
+                    &k.routing_table,
+                    &session.permitted_servers,
+                    false,
+                ),
+                None => aggregator::aggregate_resources(&k.routing_table),
+            };
+
             let resp = Response::success(request.id, result);
             drop(k);
-            writer.write_message(&Message::Response(resp)).await?;
+            write_to_agent(kernel, agent_id, resp).await?;
         }
 
         DispatchAction::AggregatePromptsList { request } => {
             let k = kernel.lock().await;
-            let result = aggregator::aggregate_prompts(&k.routing_table);
+
+            let result = match k.agent_sessions.get(&agent_id) {
+                Some(session) => aggregator::aggregate_prompts_for_agent(
+                    &k.routing_table,
+                    &session.permitted_servers,
+                    false,
+                ),
+                None => aggregator::aggregate_prompts(&k.routing_table),
+            };
+
             let resp = Response::success(request.id, result);
             drop(k);
-            writer.write_message(&Message::Response(resp)).await?;
+            write_to_agent(kernel, agent_id, resp).await?;
         }
 
         DispatchAction::HandleMetaTool { tool_name, request } => {
-            let k = kernel.lock().await;
-            let resp = match tool_name.as_str() {
+            match tool_name.as_str() {
                 dispatch::META_TOOL_LIST_NAMESPACE => {
-                    meta_tools::handle_list_namespace_tools(&request, &k.routing_table)
+                    let k = kernel.lock().await;
+
+                    // Check the agent has access to the requested namespace.
+                    let namespace = request
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("arguments"))
+                        .and_then(|a| a.get("namespace"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+
+                    if let Some(session) = k.agent_sessions.get(&agent_id) {
+                        if !namespace.is_empty() && !session.may_access_server(namespace) {
+                            let resp = Response::error(
+                                request.id.clone(),
+                                RpcError::invalid_params(format!(
+                                    "access denied to namespace '{namespace}'"
+                                )),
+                            );
+                            drop(k);
+                            write_to_agent(kernel, agent_id, resp).await?;
+                            return Ok(());
+                        }
+                    }
+
+                    let resp = meta_tools::handle_list_namespace_tools(&request, &k.routing_table);
+                    drop(k);
+                    write_to_agent(kernel, agent_id, resp).await?;
                 }
+
                 dispatch::META_TOOL_READ_SKILL => {
-                    Response::error(
-                        request.id,
-                        RpcError::internal_error("read_skill not yet implemented"),
-                    )
+                    // read_skill forwards a resources/read to the target server.
+                    let mut k = kernel.lock().await;
+
+                    // Check permission first.
+                    let namespace = request
+                        .params
+                        .as_ref()
+                        .and_then(|p| p.get("arguments"))
+                        .and_then(|a| a.get("namespace"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+
+                    if let Some(session) = k.agent_sessions.get(&agent_id) {
+                        if !namespace.is_empty() && !session.may_access_server(namespace) {
+                            let resp = Response::error(
+                                request.id.clone(),
+                                RpcError::invalid_params(format!(
+                                    "access denied to namespace '{namespace}'"
+                                )),
+                            );
+                            drop(k);
+                            write_to_agent(kernel, agent_id, resp).await?;
+                            return Ok(());
+                        }
+                    }
+
+                    // Build the forwarding request with a kernel-assigned ID.
+                    let original_id = request.id.clone();
+                    let kernel_id = k.id_map.insert(
+                        Some(agent_id),
+                        original_id.clone(),
+                        namespace.to_string(),
+                        "resources/read".to_string(),
+                    );
+
+                    match meta_tools::build_read_skill_request(&request, &k.routing_table, kernel_id.clone()) {
+                        Ok((server, forwarded_request)) => {
+                            match k.server_writers.get_mut(&server) {
+                                Some(server_writer) => {
+                                    if let Err(e) = server_writer.write_message(&Message::Request(forwarded_request)).await {
+                                        warn!(server = %server, error = %e, "failed to forward read_skill");
+                                        k.id_map.remove(&kernel_id);
+                                        let resp = Response::error(
+                                            original_id,
+                                            RpcError::internal_error(format!("server {server} unavailable")),
+                                        );
+                                        if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                                            let _ = writer.write_message(&Message::Response(resp)).await;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    k.id_map.remove(&kernel_id);
+                                    let resp = Response::error(
+                                        original_id,
+                                        RpcError::internal_error(format!("server {namespace} not connected")),
+                                    );
+                                    if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                                        let _ = writer.write_message(&Message::Response(resp)).await;
+                                    }
+                                }
+                            }
+                        }
+                        Err(err_resp) => {
+                            k.id_map.remove(&kernel_id);
+                            drop(k);
+                            write_to_agent(kernel, agent_id, err_resp).await?;
+                        }
+                    }
                 }
-                _ => Response::error(
-                    request.id,
-                    RpcError::method_not_found(format!("unknown meta-tool: {tool_name}")),
-                ),
-            };
-            drop(k);
-            writer.write_message(&Message::Response(resp)).await?;
+
+                _ => {
+                    let resp = Response::error(
+                        request.id,
+                        RpcError::method_not_found(format!("unknown meta-tool: {tool_name}")),
+                    );
+                    write_to_agent(kernel, agent_id, resp).await?;
+                }
+            }
         }
 
         DispatchAction::ForwardToServer { server, mut request } => {
             let mut k = kernel.lock().await;
 
+            // Request gate: check that the agent is permitted to access this server.
+            if let Some(session) = k.agent_sessions.get(&agent_id) {
+                if let GateDecision::Deny { reason } = request_gate::check_request(session, &server) {
+                    warn!(
+                        agent_id = agent_id,
+                        server = %server,
+                        reason = %reason,
+                        "request denied by gate"
+                    );
+                    let resp = Response::error(
+                        request.id,
+                        RpcError::invalid_request(reason),
+                    );
+                    if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                        let _ = writer.write_message(&Message::Response(resp)).await;
+                    }
+                    return Ok(());
+                }
+            }
+
             let original_id = request.id.clone();
             let kernel_id = k.id_map.insert(
-                None,
+                Some(agent_id),
                 original_id.clone(),
                 server.clone(),
                 request.method.clone(),
@@ -448,23 +728,26 @@ async fn handle_agent_request(
                             original_id,
                             RpcError::internal_error(format!("server {server} unavailable")),
                         );
-                        drop(k);
-                        writer.write_message(&Message::Response(resp)).await?;
+                        if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                            let _ = writer.write_message(&Message::Response(resp)).await;
+                        }
                     }
                 }
                 None => {
+                    k.id_map.remove(&kernel_id);
                     let resp = Response::error(
                         original_id,
                         RpcError::internal_error(format!("server {server} not connected")),
                     );
-                    drop(k);
-                    writer.write_message(&Message::Response(resp)).await?;
+                    if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
+                        let _ = writer.write_message(&Message::Response(resp)).await;
+                    }
                 }
             }
         }
 
         DispatchAction::Error { response } => {
-            writer.write_message(&Message::Response(response)).await?;
+            write_to_agent(kernel, agent_id, response).await?;
         }
     }
 
