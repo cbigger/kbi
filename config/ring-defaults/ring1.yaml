@@ -1,0 +1,30 @@
+# Ring 1 — Trusted installed servers
+# Sandboxed but may have network access and limited capabilities.
+
+protect_system: "strict"
+protect_home: "yes"
+private_tmp: true
+private_devices: true
+private_mounts: true
+no_new_privileges: true
+private_network: false  # overridden per manifest
+
+default_capabilities: []
+
+syscall_filter: "@system-service"
+syscall_deny:
+  - "@mount"
+  - "@reboot"
+  - "@swap"
+  - "@raw-io"
+  - "@clock"
+  - "@cpu-emulation"
+  - "@debug"
+  - "@obsolete"
+
+memory_max: "1G"
+memory_high: "768M"
+cpu_quota: "50%"
+tasks_max: "64"
+
+restart_sec: 3

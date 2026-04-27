@@ -18,6 +18,11 @@ pub struct AgentSession {
     pub username: Option<String>,
     /// Set of server names this agent is permitted to access, derived from Unix group membership.
     pub permitted_servers: HashSet<String>,
+    /// Whether the agent declared `capabilities.sampling` in its `initialize` request.
+    /// When false, the kernel cannot forward `sampling/createMessage` requests to it.
+    pub supports_sampling: bool,
+    /// Whether the agent declared `capabilities.elicitation` in its `initialize` request.
+    pub supports_elicitation: bool,
 }
 
 impl AgentSession {
@@ -34,7 +39,16 @@ impl AgentSession {
             pid: creds.pid,
             username,
             permitted_servers,
+            supports_sampling: false,
+            supports_elicitation: false,
         }
+    }
+
+    /// Builder-style helper to set the declared client capabilities.
+    pub fn with_capabilities(mut self, supports_sampling: bool, supports_elicitation: bool) -> Self {
+        self.supports_sampling = supports_sampling;
+        self.supports_elicitation = supports_elicitation;
+        self
     }
 
     /// Check if this agent has permission to access the given server.

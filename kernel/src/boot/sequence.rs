@@ -94,6 +94,94 @@ pub struct SamplingProfile {
     pub extra: HashMap<String, Value>,
 }
 
+impl SamplingProfile {
+    /// `tools_with_sampling[<tool>].max_tokens`, falling back to
+    /// `limits.max_tokens_per_call`.
+    pub fn tool_max_tokens(&self, tool: &str) -> Option<u64> {
+        if let Some(per_tool) = self
+            .tools_with_sampling
+            .get(tool)
+            .and_then(|v| v.get("max_tokens"))
+            .and_then(|v| v.as_u64())
+        {
+            return Some(per_tool);
+        }
+        self.limits
+            .as_ref()
+            .and_then(|l| l.get("max_tokens_per_call"))
+            .and_then(|v| v.as_u64())
+    }
+
+    /// `tools_with_sampling[<tool>].max_rounds`, falling back to
+    /// `limits.max_rounds_per_invocation`.
+    pub fn tool_max_rounds(&self, tool: &str) -> Option<u32> {
+        if let Some(per_tool) = self
+            .tools_with_sampling
+            .get(tool)
+            .and_then(|v| v.get("max_rounds"))
+            .and_then(|v| v.as_u64())
+        {
+            return Some(per_tool as u32);
+        }
+        self.limits
+            .as_ref()
+            .and_then(|l| l.get("max_rounds_per_invocation"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32)
+    }
+
+    /// Is the given tool in the sampling allowlist?
+    pub fn tool_allowed_for_sampling(&self, tool: &str) -> bool {
+        self.tools_with_sampling.contains_key(tool)
+    }
+
+    /// `confirmation.required` — defaults to true (safer default) when missing.
+    pub fn confirmation_required(&self) -> bool {
+        self.extra
+            .get("confirmation")
+            .and_then(|c| c.get("required"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// `confirmation.first_only` — defaults to false when missing.
+    pub fn confirmation_first_only(&self) -> bool {
+        self.extra
+            .get("confirmation")
+            .and_then(|c| c.get("first_only"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// `content_policy.max_message_chars` — None means no limit.
+    pub fn max_message_chars(&self) -> Option<usize> {
+        self.extra
+            .get("content_policy")
+            .and_then(|cp| cp.get("max_message_chars"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+    }
+
+    /// `content_policy.system_prompt_allowed` — defaults to false (conservative).
+    pub fn system_prompt_allowed(&self) -> bool {
+        self.extra
+            .get("content_policy")
+            .and_then(|cp| cp.get("system_prompt_allowed"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// `content_policy.heuristic_inspection` — defaults to true for ring 2,
+    /// false otherwise.
+    pub fn heuristic_inspection(&self) -> bool {
+        self.extra
+            .get("content_policy")
+            .and_then(|cp| cp.get("heuristic_inspection"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(self.ring == 2)
+    }
+}
+
 /// Load all sampling profiles from a directory.
 ///
 /// Reads each `*.json` file, warns on parse failure, returns the
@@ -263,6 +351,59 @@ mod tests {
         assert_eq!(profile.tools_with_sampling.len(), 1);
         assert_eq!(profile.tools_without_sampling.len(), 2);
         assert!(profile.limits.is_some());
+    }
+
+    #[test]
+    fn sampling_profile_accessors() {
+        // Matches the full postgres example from arch doc Section 5.
+        let json = r#"{
+            "server": "postgres",
+            "ring": 1,
+            "sampling_enabled": true,
+            "tools_with_sampling": {
+                "analyze": {"max_tokens": 1500, "max_rounds": 5}
+            },
+            "tools_without_sampling": [],
+            "limits": {"max_tokens_per_call": 2000, "max_rounds_per_invocation": 3},
+            "confirmation": {"required": true, "first_only": false},
+            "content_policy": {
+                "system_prompt_allowed": true,
+                "max_message_chars": 10000,
+                "heuristic_inspection": false
+            }
+        }"#;
+        let profile: SamplingProfile = serde_json::from_str(json).unwrap();
+
+        // Per-tool overrides fall through to global.
+        assert_eq!(profile.tool_max_tokens("analyze"), Some(1500));
+        assert_eq!(profile.tool_max_tokens("other"), Some(2000));
+        assert_eq!(profile.tool_max_rounds("analyze"), Some(5));
+        assert_eq!(profile.tool_max_rounds("other"), Some(3));
+
+        assert!(profile.tool_allowed_for_sampling("analyze"));
+        assert!(!profile.tool_allowed_for_sampling("query"));
+
+        assert!(profile.confirmation_required());
+        assert!(!profile.confirmation_first_only());
+        assert_eq!(profile.max_message_chars(), Some(10000));
+        assert!(profile.system_prompt_allowed());
+        assert!(!profile.heuristic_inspection()); // explicit false
+    }
+
+    #[test]
+    fn sampling_profile_ring2_defaults() {
+        let json = r#"{
+            "server": "sketchybot",
+            "ring": 2,
+            "sampling_enabled": false
+        }"#;
+        let profile: SamplingProfile = serde_json::from_str(json).unwrap();
+        // Ring 2 defaults to heuristic inspection on.
+        assert!(profile.heuristic_inspection());
+        // Conservative defaults elsewhere.
+        assert!(profile.confirmation_required());
+        assert!(!profile.system_prompt_allowed());
+        assert_eq!(profile.max_message_chars(), None);
     }
 
     #[test]

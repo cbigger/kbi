@@ -19,11 +19,13 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use boot::sequence::{SamplingProfile, TierConfig};
+use sampling::SamplingState;
 use config::KernelConfig;
-use jsonrpc::types::{Message, Request, Response, RpcError};
+use jsonrpc::types::{Message, Notification, Request, Response, RpcError};
+use mcp::protocol;
 use router::dispatch::{self, DispatchAction};
 use router::id_map::IdMap;
 use router::meta_tools;
@@ -35,7 +37,8 @@ use sessions::{AgentSession, ServerSession};
 use socket::stream::{FramedReader, FramedWriter};
 
 /// Shared kernel state.
-struct Kernel {
+pub(crate) struct Kernel {
+    #[allow(dead_code)]
     config: KernelConfig,
     routing_table: RoutingTable,
     id_map: IdMap,
@@ -52,11 +55,14 @@ struct Kernel {
     /// D-Bus client for systemd integration (None when D-Bus is unavailable).
     #[allow(dead_code)]
     systemd_client: Option<systemd::SystemdClient>,
-    /// Sampling profiles loaded at boot (enforcement is Phase 8).
-    #[allow(dead_code)]
-    sampling_profiles: Vec<SamplingProfile>,
+    /// Sampling profiles loaded at boot, keyed by server name.
+    sampling_profiles: HashMap<String, SamplingProfile>,
+    /// Sampling relay state: budgets and in-flight calls.
+    sampling_state: SamplingState,
     /// Tier config loaded at boot.
     tier_config: Option<TierConfig>,
+    /// Resource subscription tracking: URI → set of subscribed agent IDs.
+    resource_subscriptions: notifications::resources::SubscriptionMap,
 }
 
 #[tokio::main]
@@ -89,6 +95,11 @@ async fn main() -> Result<()> {
     let mut rt = routing_table;
     let boot_result = boot::run_boot_sequence(&config, &mut rt, &id_map).await?;
 
+    let sampling_state = SamplingState::new(
+        config.sampling.default_budget_per_agent,
+        config.sampling.default_budget_per_server,
+    );
+
     let kernel = Arc::new(Mutex::new(Kernel {
         config: config.clone(),
         routing_table: rt,
@@ -99,8 +110,10 @@ async fn main() -> Result<()> {
         agent_writers: HashMap::new(),
         agent_sessions: HashMap::new(),
         systemd_client: None,
-        sampling_profiles: Vec::new(),
+        sampling_profiles: HashMap::new(),
+        sampling_state,
         tier_config: None,
+        resource_subscriptions: HashMap::new(),
     }));
 
     // Spawn reader tasks for each system server.
@@ -114,9 +127,12 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Load sampling profiles (arch doc step 10).
-    let sampling_profiles =
-        boot::load_sampling_profiles(Path::new("/etc/kbi/sampling"));
+    // Load sampling profiles (arch doc step 10) and index them by server name.
+    let sampling_profiles: HashMap<String, SamplingProfile> =
+        boot::load_sampling_profiles(Path::new("/etc/kbi/sampling"))
+            .into_iter()
+            .map(|p| (p.server.clone(), p))
+            .collect();
 
     // Load tier config (arch doc step 11).
     let tier_config = boot::load_tier_config(Path::new("/etc/kbi/tiers.yaml"));
@@ -257,13 +273,12 @@ async fn handle_server_messages(
             Message::Response(resp) => {
                 let mut k = kernel.lock().await;
                 if let Some(pending) = k.id_map.remove(&resp.id) {
-                    let response = Response {
-                        id: pending.original_id,
-                        ..resp
-                    };
-
                     match pending.agent_id {
                         Some(agent_id) => {
+                            let response = Response {
+                                id: pending.original_id,
+                                ..resp
+                            };
                             if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
                                 if let Err(e) =
                                     writer.write_message(&Message::Response(response)).await
@@ -284,12 +299,28 @@ async fn handle_server_messages(
                             }
                         }
                         None => {
-                            // Boot-time request with no agent — log only.
-                            info!(
-                                server = %server_name,
-                                method = %pending.method,
-                                "received response for kernel-internal request"
-                            );
+                            // Kernel-internal request (boot-time or re-fetch).
+                            if pending.method == protocol::METHOD_TOOLS_LIST {
+                                // This is a tools/list re-fetch triggered by list_changed.
+                                if let Some(ref result) = resp.result {
+                                    let k = &mut *k; // reborrow for disjoint access
+                                    notifications::list_changed::handle_tools_list_response(
+                                        server_name,
+                                        result,
+                                        &mut k.routing_table,
+                                        &mut k.server_sessions,
+                                        &k.agent_sessions,
+                                        &mut k.agent_writers,
+                                    )
+                                    .await;
+                                }
+                            } else {
+                                info!(
+                                    server = %server_name,
+                                    method = %pending.method,
+                                    "received response for kernel-internal request"
+                                );
+                            }
                         }
                     }
                 } else {
@@ -301,19 +332,127 @@ async fn handle_server_messages(
                 }
             }
             Message::Notification(notif) => {
-                info!(
-                    server = %server_name,
-                    method = %notif.method,
-                    "received notification from server (routing not yet implemented)"
-                );
+                handle_server_notification(&notif, server_name, &kernel).await;
             }
             Message::Request(req) => {
-                info!(
-                    server = %server_name,
-                    method = %req.method,
-                    "received server-to-client request (not yet implemented)"
-                );
+                handle_server_request(req, server_name, &kernel).await;
             }
+        }
+    }
+}
+
+/// Route a server→client request (sampling, elicitation, roots/list).
+async fn handle_server_request(
+    request: Request,
+    server_name: &str,
+    kernel: &Arc<Mutex<Kernel>>,
+) {
+    match request.method.as_str() {
+        protocol::METHOD_SAMPLING_CREATE_MESSAGE => {
+            sampling::relay::handle_sampling_request(request, server_name, kernel).await;
+        }
+        protocol::METHOD_ELICITATION_CREATE => {
+            // Elicitation relay is Phase 10 — respond with method_not_found
+            // so the server doesn't hang.
+            debug!(
+                server = %server_name,
+                "elicitation/create not yet implemented (Phase 10)"
+            );
+            let response = Response::error(
+                request.id,
+                RpcError::method_not_found(protocol::METHOD_ELICITATION_CREATE),
+            );
+            let mut k = kernel.lock().await;
+            if let Some(writer) = k.server_writers.get_mut(server_name) {
+                let _ = writer.write_message(&Message::Response(response)).await;
+            }
+        }
+        protocol::METHOD_ROOTS_LIST => {
+            // Roots are not yet modeled in the kernel — respond with an
+            // empty list so the server gets a valid answer.
+            debug!(server = %server_name, "roots/list responding empty");
+            let response = Response::success(request.id, serde_json::json!({ "roots": [] }));
+            let mut k = kernel.lock().await;
+            if let Some(writer) = k.server_writers.get_mut(server_name) {
+                let _ = writer.write_message(&Message::Response(response)).await;
+            }
+        }
+        other => {
+            warn!(
+                server = %server_name,
+                method = %other,
+                "unexpected server→client request method"
+            );
+            let response = Response::error(
+                request.id,
+                RpcError::method_not_found(other.to_string()),
+            );
+            let mut k = kernel.lock().await;
+            if let Some(writer) = k.server_writers.get_mut(server_name) {
+                let _ = writer.write_message(&Message::Response(response)).await;
+            }
+        }
+    }
+}
+
+/// Route a notification received from a backend server.
+async fn handle_server_notification(
+    notif: &Notification,
+    server_name: &str,
+    kernel: &Arc<Mutex<Kernel>>,
+) {
+    match notif.method.as_str() {
+        protocol::NOTIF_TOOLS_LIST_CHANGED => {
+            let mut k = kernel.lock().await;
+            let k = &mut *k;
+            notifications::list_changed::initiate_tools_refetch(
+                server_name,
+                &mut k.id_map,
+                &mut k.server_writers,
+            )
+            .await;
+        }
+        protocol::NOTIF_RESOURCES_UPDATED => {
+            let mut k = kernel.lock().await;
+            let k = &mut *k;
+            notifications::resources::handle_resources_updated(
+                notif,
+                server_name,
+                &k.resource_subscriptions,
+                &mut k.agent_writers,
+            )
+            .await;
+        }
+        protocol::NOTIF_PROGRESS => {
+            let mut k = kernel.lock().await;
+            let k = &mut *k;
+            notifications::progress::handle_server_progress(
+                notif,
+                server_name,
+                &k.id_map,
+                &mut k.agent_writers,
+            )
+            .await;
+        }
+        protocol::NOTIF_LOGGING_MESSAGE => {
+            notifications::logging::handle_server_logging(notif, server_name);
+        }
+        protocol::NOTIF_RESOURCES_LIST_CHANGED | protocol::NOTIF_PROMPTS_LIST_CHANGED => {
+            // TODO: Similar to tools/list_changed — re-fetch and fan-out.
+            // For now, just log. Full implementation is low priority since
+            // resources/prompts list changes are rare for system servers.
+            info!(
+                server = %server_name,
+                method = %notif.method,
+                "received list_changed notification (re-fetch not yet implemented)"
+            );
+        }
+        other => {
+            debug!(
+                server = %server_name,
+                method = %other,
+                "ignoring unknown server notification"
+            );
         }
     }
 }
@@ -400,8 +539,14 @@ async fn handle_agent_connection(
         k.next_agent_id.fetch_add(1, Ordering::Relaxed)
     };
 
-    let session = AgentSession::new(agent_id, creds, username, permitted_servers);
-    info!(agent_id = agent_id, client_info = %client_info, session = %session, "agent connected");
+    let session = AgentSession::new(agent_id, creds, username, permitted_servers)
+        .with_capabilities(client_info.supports_sampling, client_info.supports_elicitation);
+    info!(
+        agent_id = agent_id,
+        client_info = %client_info,
+        session = %session,
+        "agent connected"
+    );
 
     {
         let mut k = kernel.lock().await;
@@ -425,6 +570,13 @@ async fn handle_agent_connection(
                 "agent disconnected with pending requests"
             );
         }
+        // Clean up resource subscriptions for this agent.
+        notifications::resources::cleanup_agent_subscriptions(
+            agent_id,
+            &mut k.resource_subscriptions,
+        );
+        // Clean up sampling budgets and in-flight entries for this agent.
+        k.sampling_state.cleanup_agent(agent_id);
     }
 
     info!(agent_id = agent_id, "agent disconnected");
@@ -448,19 +600,48 @@ async fn agent_read_loop(
                 handle_agent_request(request, agent_id, kernel).await?;
             }
             Message::Notification(notif) => {
-                info!(
-                    agent_id = agent_id,
-                    method = %notif.method,
-                    "agent notification (routing not yet implemented)"
-                );
+                handle_agent_notification(&notif, agent_id, kernel).await;
             }
             Message::Response(resp) => {
-                info!(
-                    agent_id = agent_id,
-                    id = %resp.id,
-                    "agent response (sampling relay not yet implemented)"
-                );
+                sampling::relay::handle_sampling_response(resp, agent_id, kernel).await;
             }
+        }
+    }
+}
+
+/// Route a notification received from an agent.
+async fn handle_agent_notification(
+    notif: &Notification,
+    agent_id: u64,
+    kernel: &Arc<Mutex<Kernel>>,
+) {
+    match notif.method.as_str() {
+        protocol::NOTIF_CANCELLED => {
+            let mut k = kernel.lock().await;
+            let k = &mut *k;
+            notifications::cancelled::handle_agent_cancelled(
+                notif,
+                agent_id,
+                &k.id_map,
+                &mut k.server_writers,
+            )
+            .await;
+        }
+        protocol::NOTIF_ROOTS_LIST_CHANGED => {
+            // Forward to servers that declared interest.
+            // For now, just log. Full forwarding requires tracking which servers
+            // have roots capability — this is a future enhancement.
+            debug!(
+                agent_id = agent_id,
+                "received roots/list_changed from agent"
+            );
+        }
+        other => {
+            debug!(
+                agent_id = agent_id,
+                method = %other,
+                "ignoring unknown agent notification"
+            );
         }
     }
 }
@@ -710,14 +891,68 @@ async fn handle_agent_request(
                 }
             }
 
+            // Record resource subscriptions before forwarding.
+            if request.method == protocol::METHOD_RESOURCES_SUBSCRIBE {
+                if let Some(uri) = request.params.as_ref()
+                    .and_then(|p| p.get("uri"))
+                    .and_then(|v| v.as_str())
+                {
+                    notifications::resources::record_subscription(
+                        uri, agent_id, &mut k.resource_subscriptions,
+                    );
+                }
+            } else if request.method == protocol::METHOD_RESOURCES_UNSUBSCRIBE {
+                if let Some(uri) = request.params.as_ref()
+                    .and_then(|p| p.get("uri"))
+                    .and_then(|v| v.as_str())
+                {
+                    notifications::resources::record_unsubscription(
+                        uri, agent_id, &mut k.resource_subscriptions,
+                    );
+                }
+            }
+
+            // Extract progress token if present, rewrite with kernel token.
+            let agent_progress_token = request.params.as_ref()
+                .and_then(|p| p.get("_meta"))
+                .and_then(|m| m.get("progressToken"))
+                .cloned();
+
             let original_id = request.id.clone();
-            let kernel_id = k.id_map.insert(
+            let (kernel_id, kernel_progress_token) = k.id_map.insert_with_progress(
                 Some(agent_id),
                 original_id.clone(),
                 server.clone(),
                 request.method.clone(),
+                agent_progress_token,
             );
             request.id = kernel_id.clone();
+
+            // For tools/call, record the bare tool name so the sampling
+            // pipeline can later look up which tool sponsors a backend's
+            // sampling/createMessage request. Dispatch has already stripped
+            // the namespace by this point, so params.name is the bare name.
+            if request.method == protocol::METHOD_TOOLS_CALL {
+                if let Some(tool_name) = request
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(|v| v.as_str())
+                {
+                    k.id_map.set_originating_tool(&kernel_id, tool_name.to_string());
+                }
+            }
+
+            // If we generated a kernel progress token, rewrite it in the request params.
+            if let Some(ref kpt) = kernel_progress_token {
+                if let Some(params) = request.params.as_mut() {
+                    if let Some(meta) = params.get_mut("_meta") {
+                        if let Some(obj) = meta.as_object_mut() {
+                            obj.insert("progressToken".into(), serde_json::json!(kpt));
+                        }
+                    }
+                }
+            }
 
             match k.server_writers.get_mut(&server) {
                 Some(server_writer) => {

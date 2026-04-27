@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "kernel",
+    "servers/policy",
+    "servers/registry",
 ]
 
 [workspace.package]

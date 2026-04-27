@@ -1,0 +1,42 @@
+# Ring 2 — Untrusted servers (maximum lockdown)
+# No network, no capabilities, tight resource limits.
+
+protect_system: "strict"
+protect_home: "yes"
+protect_kernel_tunables: true
+protect_kernel_modules: true
+protect_kernel_logs: true
+protect_control_groups: true
+protect_clock: true
+protect_hostname: true
+private_tmp: true
+private_devices: true
+private_mounts: true
+private_users: true
+private_network: true
+no_new_privileges: true
+
+default_capabilities: []
+
+syscall_filter: "@system-service"
+syscall_deny:
+  - "@mount"
+  - "@reboot"
+  - "@swap"
+  - "@raw-io"
+  - "@clock"
+  - "@cpu-emulation"
+  - "@debug"
+  - "@obsolete"
+  - "@privileged"
+  - "@resources"
+
+memory_max: "256M"
+memory_high: "192M"
+cpu_quota: "10%"
+tasks_max: "16"
+limit_nofile: "256"
+
+restart_sec: 5
+start_limit_burst: 3
+start_limit_interval_sec: 60

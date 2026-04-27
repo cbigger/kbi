@@ -8,6 +8,44 @@ use crate::socket::stream::{FramedReader, FramedWriter};
 use super::capabilities;
 use super::protocol;
 
+/// Parsed client info and capabilities from an agent's `initialize` request.
+#[derive(Debug, Clone)]
+pub struct AgentClientInfo {
+    /// The raw params value for diagnostics.
+    pub raw: Value,
+    /// Agent declared `capabilities.sampling`.
+    pub supports_sampling: bool,
+    /// Agent declared `capabilities.elicitation`.
+    pub supports_elicitation: bool,
+}
+
+impl AgentClientInfo {
+    fn parse(params: &Value) -> Self {
+        let caps = params.get("capabilities");
+        let supports_sampling = caps
+            .and_then(|c| c.get("sampling"))
+            .is_some();
+        let supports_elicitation = caps
+            .and_then(|c| c.get("elicitation"))
+            .is_some();
+        Self {
+            raw: params.clone(),
+            supports_sampling,
+            supports_elicitation,
+        }
+    }
+}
+
+impl std::fmt::Display for AgentClientInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sampling={} elicitation={}",
+            self.supports_sampling, self.supports_elicitation
+        )
+    }
+}
+
 /// Perform the MCP handshake as a **server** (kernel <- agent).
 ///
 /// Expects the agent to send `initialize`, replies with capabilities,
@@ -19,7 +57,7 @@ pub async fn handshake_as_server(
     reader: &mut FramedReader,
     writer: &mut FramedWriter,
     instructions: Option<&str>,
-) -> Result<Value> {
+) -> Result<AgentClientInfo> {
     // 1. Read the agent's initialize request.
     let msg = reader
         .read_message()
@@ -31,13 +69,15 @@ pub async fn handshake_as_server(
         other => bail!("expected initialize request, got: {other:?}"),
     };
 
-    let client_info = init_req
+    let params = init_req
         .params
         .clone()
         .unwrap_or(Value::Object(Default::default()));
+    let client_info = AgentClientInfo::parse(&params);
 
     debug!(
-        client_info = %client_info,
+        client_info = %params,
+        parsed = %client_info,
         "received initialize from agent"
     );
 
