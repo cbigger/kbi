@@ -1,0 +1,12 @@
+[Unit]
+Description=KBI Policy Server Socket
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/servers/policy.sock
+SocketMode=0660
+SocketGroup=kbi-system
+FileDescriptorName=mcp
+
+[Install]
+WantedBy=kbi.target

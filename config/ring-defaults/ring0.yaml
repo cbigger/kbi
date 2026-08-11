@@ -1,0 +1,26 @@
+# Ring 0 — System servers (elevated access)
+# These are KBI's own infrastructure servers.
+
+protect_system: "no"
+protect_home: "yes"
+private_tmp: true
+private_devices: true
+no_new_privileges: false
+private_network: false
+
+# Ring 0 servers may need elevated capabilities for system management.
+default_capabilities:
+  - CAP_DAC_OVERRIDE
+  - CAP_FOWNER
+  - CAP_SETGID
+
+syscall_filter: "@system-service"
+syscall_deny: []
+
+# No resource limits for system servers.
+memory_max: ""
+memory_high: ""
+cpu_quota: ""
+tasks_max: ""
+
+restart_sec: 1

@@ -1,0 +1,12 @@
+[Unit]
+Description=KBI Agent Gateway Socket
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/servers/agent-gw.sock
+SocketMode=0660
+SocketGroup=kbi-system
+FileDescriptorName=mcp
+
+[Install]
+WantedBy=kbi.target

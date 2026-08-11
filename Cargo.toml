@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "kernel",
+    "servers/policy",
+    "servers/registry",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.75"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+bytes = "1"
+sd-notify = "0.5"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tracing-journald = "0.3"
+libc = "0.2"
+futures-lite = "2"
+serde_yaml = "0.9"
+tempfile = "3"

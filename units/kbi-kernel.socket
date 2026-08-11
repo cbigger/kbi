@@ -1,0 +1,13 @@
+[Unit]
+Description=KBI Kernel Agent Listener
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/kernel.sock
+SocketMode=0660
+SocketGroup=kbi-agents
+Accept=no
+FileDescriptorName=agents
+
+[Install]
+WantedBy=kbi.target
