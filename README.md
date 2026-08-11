@@ -260,4 +260,4 @@ kbi/
 
 ## License
 
-[TBD]
+MIT
