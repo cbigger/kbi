@@ -161,7 +161,9 @@ pub fn generate_instructions(
         if !tier1_namespaces.is_empty() {
             lines.push(String::new());
         }
-        lines.push("Tier 2 (use list_namespace_tools to discover, read_skill for docs):".to_string());
+        lines.push(
+            "Tier 2 (use list_namespace_tools to discover, read_skill for docs):".to_string(),
+        );
         for name in &tier2_namespaces {
             lines.push(format!("  {name}"));
         }
@@ -188,14 +190,20 @@ mod tests {
     #[test]
     fn initialize_result_with_instructions_includes_field() {
         let result = initialize_result_with_instructions("test instructions");
-        assert_eq!(result["instructions"].as_str().unwrap(), "test instructions");
+        assert_eq!(
+            result["instructions"].as_str().unwrap(),
+            "test instructions"
+        );
         assert!(result.get("protocolVersion").is_some());
     }
 
     #[test]
     fn generate_instructions_with_tiers() {
         let mut table = RoutingTable::new("/".into());
-        table.register_tools("core-fs", vec![json!({"name": "read_file"}), json!({"name": "write_file"})]);
+        table.register_tools(
+            "core-fs",
+            vec![json!({"name": "read_file"}), json!({"name": "write_file"})],
+        );
         table.register_tools("postgres", vec![json!({"name": "query"})]);
 
         let tier_config = TierConfig {
@@ -204,7 +212,10 @@ mod tests {
             agent_overrides: Default::default(),
         };
 
-        let permitted: HashSet<String> = ["core-fs", "postgres"].iter().map(|s| s.to_string()).collect();
+        let permitted: HashSet<String> = ["core-fs", "postgres"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let text = generate_instructions(&table, Some(&tier_config), None, &permitted);
 
         assert!(text.contains("core-fs (2 tools)"));

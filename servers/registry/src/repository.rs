@@ -30,8 +30,12 @@ pub fn install_package(source: &str, registry_dir: &str) -> Result<PackageInfo> 
     let dest = packages_dir.join(name);
 
     // Create packages dir if needed.
-    std::fs::create_dir_all(&packages_dir)
-        .with_context(|| format!("failed to create packages directory {}", packages_dir.display()))?;
+    std::fs::create_dir_all(&packages_dir).with_context(|| {
+        format!(
+            "failed to create packages directory {}",
+            packages_dir.display()
+        )
+    })?;
 
     // If already installed, remove old version.
     if dest.exists() {
@@ -286,7 +290,8 @@ resources:
     #[test]
     fn install_nonexistent_source() {
         let registry = tempfile::tempdir().unwrap();
-        let err = install_package("/nonexistent/path", registry.path().to_str().unwrap()).unwrap_err();
+        let err =
+            install_package("/nonexistent/path", registry.path().to_str().unwrap()).unwrap_err();
         assert!(err.to_string().contains("does not exist"));
     }
 }

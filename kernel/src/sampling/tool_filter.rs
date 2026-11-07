@@ -14,11 +14,7 @@ use crate::router::table::RoutingTable;
 ///
 /// Returns the number of tools that were removed. If `params.tools` is
 /// missing or not an array, does nothing.
-pub fn filter_tools(
-    params: &mut Value,
-    originating_server: &str,
-    routing: &RoutingTable,
-) -> usize {
+pub fn filter_tools(params: &mut Value, originating_server: &str, routing: &RoutingTable) -> usize {
     let tools_array = match params.get_mut("tools").and_then(|v| v.as_array_mut()) {
         Some(a) => a,
         None => return 0,
@@ -57,17 +53,9 @@ mod tests {
         let mut t = RoutingTable::new("/".into());
         t.register_tools(
             "postgres",
-            vec![
-                json!({"name": "query"}),
-                json!({"name": "analyze"}),
-            ],
+            vec![json!({"name": "query"}), json!({"name": "analyze"})],
         );
-        t.register_tools(
-            "slack",
-            vec![
-                json!({"name": "post_message"}),
-            ],
-        );
+        t.register_tools("slack", vec![json!({"name": "post_message"})]);
         t
     }
 

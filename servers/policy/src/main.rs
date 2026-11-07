@@ -53,7 +53,12 @@ pub struct RpcError {
 
 impl Response {
     fn success(id: RequestId, result: Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: Some(result),
+            error: None,
+        }
     }
 
     fn error(id: RequestId, code: i64, message: impl Into<String>) -> Self {
@@ -61,7 +66,11 @@ impl Response {
             jsonrpc: "2.0".into(),
             id,
             result: None,
-            error: Some(RpcError { code, message: message.into(), data: None }),
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+                data: None,
+            }),
         }
     }
 
@@ -70,7 +79,11 @@ impl Response {
             jsonrpc: "2.0".into(),
             id,
             result: None,
-            error: Some(RpcError { code, message: message.into(), data: Some(data) }),
+            error: Some(RpcError {
+                code,
+                message: message.into(),
+                data: Some(data),
+            }),
         }
     }
 }
@@ -127,8 +140,7 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(io::stderr)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -142,11 +154,7 @@ fn main() -> Result<()> {
 }
 
 /// Main server loop: read newline-delimited JSON from input, write responses to output.
-fn run_server(
-    input: impl BufRead,
-    mut output: impl Write,
-    config: ServerConfig,
-) -> Result<()> {
+fn run_server(input: impl BufRead, mut output: impl Write, config: ServerConfig) -> Result<()> {
     let mut initialized = false;
 
     for line in input.lines() {
@@ -229,9 +237,7 @@ fn handle_request(request: Request, config: &ServerConfig) -> Value {
         "tools/call" => handle_tools_call(request, config),
         "resources/list" => handle_resources_list(request.id),
         "resources/read" => handle_resources_read(request),
-        other => {
-            Response::error(request.id, -32601, format!("Method not found: {other}"))
-        }
+        other => Response::error(request.id, -32601, format!("Method not found: {other}")),
     };
 
     serde_json::to_value(response).unwrap_or_else(|e| {
@@ -245,17 +251,20 @@ fn handle_request(request: Request, config: &ServerConfig) -> Value {
 
 fn handle_initialize(id: RequestId) -> Response {
     info!("handling initialize request");
-    Response::success(id, json!({
-        "protocolVersion": MCP_PROTOCOL_VERSION,
-        "capabilities": {
-            "tools": { "listChanged": false },
-            "resources": { "subscribe": false, "listChanged": false },
-        },
-        "serverInfo": {
-            "name": SERVER_NAME,
-            "version": SERVER_VERSION,
-        },
-    }))
+    Response::success(
+        id,
+        json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "resources": { "subscribe": false, "listChanged": false },
+            },
+            "serverInfo": {
+                "name": SERVER_NAME,
+                "version": SERVER_VERSION,
+            },
+        }),
+    )
 }
 
 fn handle_tools_list(id: RequestId) -> Response {
@@ -280,9 +289,12 @@ fn handle_tools_call(request: Request, config: &ServerConfig) -> Response {
     };
 
     match result {
-        Ok(content) => Response::success(request.id, json!({
-            "content": [{ "type": "text", "text": content }]
-        })),
+        Ok(content) => Response::success(
+            request.id,
+            json!({
+                "content": [{ "type": "text", "text": content }]
+            }),
+        ),
         Err(e) => Response::error_with_data(
             request.id,
             -32603,
@@ -293,7 +305,10 @@ fn handle_tools_call(request: Request, config: &ServerConfig) -> Response {
 }
 
 fn handle_resources_list(id: RequestId) -> Response {
-    Response::success(id, json!({ "resources": resources::resource_definitions() }))
+    Response::success(
+        id,
+        json!({ "resources": resources::resource_definitions() }),
+    )
 }
 
 fn handle_resources_read(request: Request) -> Response {
@@ -305,13 +320,16 @@ fn handle_resources_read(request: Request) -> Response {
         .unwrap_or("");
 
     match resources::read_resource(uri) {
-        Some(content) => Response::success(request.id, json!({
-            "contents": [{
-                "uri": uri,
-                "mimeType": "text/markdown",
-                "text": content,
-            }]
-        })),
+        Some(content) => Response::success(
+            request.id,
+            json!({
+                "contents": [{
+                    "uri": uri,
+                    "mimeType": "text/markdown",
+                    "text": content,
+                }]
+            }),
+        ),
         None => Response::error(request.id, -32602, format!("Unknown resource: {uri}")),
     }
 }

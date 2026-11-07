@@ -149,7 +149,10 @@ mod tests {
         // Register a server with some tools.
         routing_table.register_tools(
             "test-server",
-            vec![serde_json::json!({"name": "tool_a"}), serde_json::json!({"name": "tool_b"})],
+            vec![
+                serde_json::json!({"name": "tool_a"}),
+                serde_json::json!({"name": "tool_b"}),
+            ],
         );
         sessions.insert(
             "test-server".into(),

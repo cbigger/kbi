@@ -15,7 +15,8 @@ use thiserror::Error;
 pub const SERVER_NAME_MAX: usize = 20;
 
 /// Names occupied by the shipped system servers (ADR-0011 d4).
-pub const SHIPPED_SERVER_NAMES: &[&str] = &["policy", "registry", "sampling", "agent-gw", "core-fs"];
+pub const SHIPPED_SERVER_NAMES: &[&str] =
+    &["policy", "registry", "sampling", "agent-gw", "core-fs"];
 
 /// Maximum username length accepted for agents. Conservative: fits utmp and
 /// common `useradd` limits. The system remains the final authority when an
@@ -47,7 +48,9 @@ pub fn validate_server_name(name: &str) -> Result<(), NameError> {
         return Err(NameError::Empty);
     }
     if name.len() > SERVER_NAME_MAX {
-        return Err(NameError::TooLong { max: SERVER_NAME_MAX });
+        return Err(NameError::TooLong {
+            max: SERVER_NAME_MAX,
+        });
     }
     let first = name.chars().next().unwrap_or_default();
     if !first.is_ascii_lowercase() {
@@ -118,7 +121,14 @@ mod tests {
 
     #[test]
     fn server_names_valid() {
-        for n in ["postgres", "a", "github2", "my-server", "a1-b2-c3", "abcdefghijklmnopqrst"] {
+        for n in [
+            "postgres",
+            "a",
+            "github2",
+            "my-server",
+            "a1-b2-c3",
+            "abcdefghijklmnopqrst",
+        ] {
             assert_eq!(validate_server_name(n), Ok(()), "{n}");
         }
     }
@@ -130,15 +140,42 @@ mod tests {
             validate_server_name("abcdefghijklmnopqrstu"),
             Err(NameError::TooLong { max: 20 })
         );
-        assert!(matches!(validate_server_name("1abc"), Err(NameError::InvalidStart(_))));
-        assert!(matches!(validate_server_name("-abc"), Err(NameError::InvalidStart(_))));
-        assert_eq!(validate_server_name("Abc"), Err(NameError::InvalidStart("a lowercase letter")));
-        assert_eq!(validate_server_name("my_server"), Err(NameError::InvalidChar('_')));
-        assert_eq!(validate_server_name("a.b"), Err(NameError::InvalidChar('.')));
-        assert_eq!(validate_server_name("a/b"), Err(NameError::InvalidChar('/')));
-        assert_eq!(validate_server_name("../x"), Err(NameError::InvalidStart("a lowercase letter")));
-        assert_eq!(validate_server_name("a\nb"), Err(NameError::InvalidChar('\n')));
-        assert_eq!(validate_server_name("abc-"), Err(NameError::InvalidEnd('-')));
+        assert!(matches!(
+            validate_server_name("1abc"),
+            Err(NameError::InvalidStart(_))
+        ));
+        assert!(matches!(
+            validate_server_name("-abc"),
+            Err(NameError::InvalidStart(_))
+        ));
+        assert_eq!(
+            validate_server_name("Abc"),
+            Err(NameError::InvalidStart("a lowercase letter"))
+        );
+        assert_eq!(
+            validate_server_name("my_server"),
+            Err(NameError::InvalidChar('_'))
+        );
+        assert_eq!(
+            validate_server_name("a.b"),
+            Err(NameError::InvalidChar('.'))
+        );
+        assert_eq!(
+            validate_server_name("a/b"),
+            Err(NameError::InvalidChar('/'))
+        );
+        assert_eq!(
+            validate_server_name("../x"),
+            Err(NameError::InvalidStart("a lowercase letter"))
+        );
+        assert_eq!(
+            validate_server_name("a\nb"),
+            Err(NameError::InvalidChar('\n'))
+        );
+        assert_eq!(
+            validate_server_name("abc-"),
+            Err(NameError::InvalidEnd('-'))
+        );
         assert_eq!(validate_server_name("a--b"), Err(NameError::DoubleHyphen));
     }
 
@@ -146,7 +183,10 @@ mod tests {
     fn shipped_names() {
         for n in SHIPPED_SERVER_NAMES {
             assert_eq!(validate_server_name(n), Ok(()));
-            assert_eq!(validate_package_server_name(n), Err(NameError::Shipped(n.to_string())));
+            assert_eq!(
+                validate_package_server_name(n),
+                Err(NameError::Shipped(n.to_string()))
+            );
         }
         assert_eq!(validate_package_server_name("core-fs-alice"), Ok(()));
         assert_eq!(validate_package_server_name("kernel"), Ok(()));
@@ -158,14 +198,29 @@ mod tests {
             assert_eq!(validate_username(n), Ok(()), "{n}");
         }
         assert_eq!(validate_username(""), Err(NameError::Empty));
-        assert!(matches!(validate_username("1abc"), Err(NameError::InvalidStart(_))));
-        assert!(matches!(validate_username("-abc"), Err(NameError::InvalidStart(_))));
-        assert!(matches!(validate_username(".hidden"), Err(NameError::InvalidStart(_))));
+        assert!(matches!(
+            validate_username("1abc"),
+            Err(NameError::InvalidStart(_))
+        ));
+        assert!(matches!(
+            validate_username("-abc"),
+            Err(NameError::InvalidStart(_))
+        ));
+        assert!(matches!(
+            validate_username(".hidden"),
+            Err(NameError::InvalidStart(_))
+        ));
         assert_eq!(validate_username("a/b"), Err(NameError::InvalidChar('/')));
         assert_eq!(validate_username("a b"), Err(NameError::InvalidChar(' ')));
         assert_eq!(validate_username("a@b"), Err(NameError::InvalidChar('@')));
-        assert_eq!(validate_username("machine$"), Err(NameError::InvalidChar('$')));
+        assert_eq!(
+            validate_username("machine$"),
+            Err(NameError::InvalidChar('$'))
+        );
         assert_eq!(validate_username("abc."), Err(NameError::InvalidEnd('.')));
-        assert_eq!(validate_username(&"a".repeat(32)), Err(NameError::TooLong { max: 31 }));
+        assert_eq!(
+            validate_username(&"a".repeat(32)),
+            Err(NameError::TooLong { max: 31 })
+        );
     }
 }

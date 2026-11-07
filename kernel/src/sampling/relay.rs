@@ -21,9 +21,7 @@ use crate::router::table::RoutingTable;
 use crate::sessions::AgentSession;
 use crate::socket::stream::FramedWriter;
 
-use super::{
-    budget, policy, tool_filter, validator, SamplingCall, SamplingReject, SamplingState,
-};
+use super::{budget, policy, tool_filter, validator, SamplingCall, SamplingReject, SamplingState};
 
 /// Arguments passed into the pipeline. Kept as a bundle so tests can
 /// construct a fixture without replicating the whole Kernel struct.
@@ -154,8 +152,8 @@ pub async fn run_pipeline<'a>(request: Request, ctx: &mut SamplingContext<'a>) {
     }
 
     // --- 8. Confirmation flag --------------------------------------------
-    let needs_confirmation = profile.confirmation_required()
-        && !(profile.confirmation_first_only() && round > 1);
+    let needs_confirmation =
+        profile.confirmation_required() && !(profile.confirmation_first_only() && round > 1);
     if needs_confirmation {
         let meta = params
             .as_object_mut()
@@ -385,9 +383,7 @@ pub async fn handle_sampling_response(
                 ),
             );
             if let Some(writer) = k.server_writers.get_mut(&call.originating_server) {
-                let _ = writer
-                    .write_message(&Message::Response(err_response))
-                    .await;
+                let _ = writer.write_message(&Message::Response(err_response)).await;
             }
             return;
         }

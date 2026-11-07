@@ -23,7 +23,10 @@ pub struct ServeOptions {
 
 impl Default for ServeOptions {
     fn default() -> Self {
-        ServeOptions { max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES, exit_when_idle: true }
+        ServeOptions {
+            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            exit_when_idle: true,
+        }
     }
 }
 
@@ -37,7 +40,11 @@ fn next_session_id() -> u64 {
 ///
 /// With `exit_when_idle`, returns once at least one session has run and none
 /// remain.
-pub async fn serve<H: Handler>(listener: UnixListener, handler: Arc<H>, opts: ServeOptions) -> io::Result<()> {
+pub async fn serve<H: Handler>(
+    listener: UnixListener,
+    handler: Arc<H>,
+    opts: ServeOptions,
+) -> io::Result<()> {
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
@@ -73,7 +80,14 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    session::run(handler, BufReader::new(reader), writer, opts.max_message_bytes, next_session_id()).await;
+    session::run(
+        handler,
+        BufReader::new(reader),
+        writer,
+        opts.max_message_bytes,
+        next_session_id(),
+    )
+    .await;
 }
 
 /// Run a single session over standard input and output, for development.

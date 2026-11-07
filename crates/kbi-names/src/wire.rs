@@ -75,7 +75,12 @@ pub fn wire_name_with_hash(
 
 /// The mapped form, ignoring the pass-through rule. Used for collisions where
 /// a name that would pass through must be distinguished (ADR-0013 d5).
-pub fn mapped(server: &str, original: &str, max: usize, hash_len: usize) -> Result<String, WireError> {
+pub fn mapped(
+    server: &str,
+    original: &str,
+    max: usize,
+    hash_len: usize,
+) -> Result<String, WireError> {
     let hash = hash_prefix(original, hash_len);
     let readable: String = original
         .chars()
@@ -84,7 +89,10 @@ pub fn mapped(server: &str, original: &str, max: usize, hash_len: usize) -> Resu
 
     let prefix_len = server.len() + SEPARATOR.len();
     if prefix_len + hash.len() > max {
-        return Err(WireError::DoesNotFit { server: server.to_string(), max });
+        return Err(WireError::DoesNotFit {
+            server: server.to_string(),
+            max,
+        });
     }
     // Room for "<readable>_" before the hash.
     let room = max - prefix_len - hash.len();
@@ -116,9 +124,18 @@ mod tests {
 
     #[test]
     fn valid_names_pass_through() {
-        assert_eq!(wire_name("postgres", "query", MAX).unwrap(), "postgres__query");
-        assert_eq!(wire_name("pg", "list_tables", MAX).unwrap(), "pg__list_tables");
-        assert_eq!(wire_name("pg", "_private-x", MAX).unwrap(), "pg___private-x");
+        assert_eq!(
+            wire_name("postgres", "query", MAX).unwrap(),
+            "postgres__query"
+        );
+        assert_eq!(
+            wire_name("pg", "list_tables", MAX).unwrap(),
+            "pg__list_tables"
+        );
+        assert_eq!(
+            wire_name("pg", "_private-x", MAX).unwrap(),
+            "pg___private-x"
+        );
     }
 
     #[test]
@@ -162,12 +179,18 @@ mod tests {
 
     #[test]
     fn empty_name_maps_to_hash_alone() {
-        assert_eq!(wire_name("s", "", MAX).unwrap(), format!("s__{}", hash_prefix("", HASH_LEN)));
+        assert_eq!(
+            wire_name("s", "", MAX).unwrap(),
+            format!("s__{}", hash_prefix("", HASH_LEN))
+        );
     }
 
     #[test]
     fn budget_rules() {
-        assert_eq!(wire_name("s", "x", 31), Err(WireError::BudgetTooSmall { max: 31 }));
+        assert_eq!(
+            wire_name("s", "x", 31),
+            Err(WireError::BudgetTooSmall { max: 31 })
+        );
         // Longest server at the minimum budget still maps with the default hash.
         let server = "a".repeat(crate::SERVER_NAME_MAX);
         let w = wire_name(&server, "some.tool.name", MIN_WIRE_NAME).unwrap();
@@ -182,12 +205,18 @@ mod tests {
     #[test]
     fn collision_fallback_uses_longer_hash() {
         let w = mapped("s", "query", MAX, COLLISION_HASH_LEN).unwrap();
-        assert_eq!(w, format!("s__query_{}", hash_prefix("query", COLLISION_HASH_LEN)));
+        assert_eq!(
+            w,
+            format!("s__query_{}", hash_prefix("query", COLLISION_HASH_LEN))
+        );
     }
 
     #[test]
     fn split_and_display() {
-        assert_eq!(split_fallback("postgres__query"), Some(("postgres", "query")));
+        assert_eq!(
+            split_fallback("postgres__query"),
+            Some(("postgres", "query"))
+        );
         assert_eq!(split_fallback("pg___private"), Some(("pg", "_private")));
         assert_eq!(split_fallback("nosep"), None);
         assert_eq!(display_name("postgres", "query"), "postgres/query");

@@ -11,8 +11,7 @@ use tracing_subscriber::EnvFilter;
 /// The `log_level` parameter sets the default filter (e.g., "info", "debug").
 /// This can be overridden by the `RUST_LOG` environment variable.
 pub fn init_logging(log_level: &str) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(log_level));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
 
     let under_systemd = std::env::var("JOURNAL_STREAM").is_ok();
 
@@ -40,9 +39,7 @@ pub fn init_logging(log_level: &str) {
     }
 
     // Default: stderr-only logging.
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .init();
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
 #[cfg(test)]

@@ -22,12 +22,8 @@ pub struct AgentClientInfo {
 impl AgentClientInfo {
     fn parse(params: &Value) -> Self {
         let caps = params.get("capabilities");
-        let supports_sampling = caps
-            .and_then(|c| c.get("sampling"))
-            .is_some();
-        let supports_elicitation = caps
-            .and_then(|c| c.get("elicitation"))
-            .is_some();
+        let supports_sampling = caps.and_then(|c| c.get("sampling")).is_some();
+        let supports_elicitation = caps.and_then(|c| c.get("elicitation")).is_some();
         Self {
             raw: params.clone(),
             supports_sampling,
@@ -119,7 +115,11 @@ pub async fn handshake_as_client(
 ) -> Result<Value> {
     // 1. Send initialize request to the server.
     let params = capabilities::initialize_request();
-    let req = Request::new(request_id.clone(), protocol::METHOD_INITIALIZE, Some(params));
+    let req = Request::new(
+        request_id.clone(),
+        protocol::METHOD_INITIALIZE,
+        Some(params),
+    );
     writer
         .write_message(&Message::Request(req))
         .await
@@ -134,10 +134,13 @@ pub async fn handshake_as_client(
     let server_info = match msg {
         Message::Response(resp) if resp.id == request_id => {
             if let Some(err) = resp.error {
-                bail!("server returned error on initialize: {} ({})", err.message, err.code);
+                bail!(
+                    "server returned error on initialize: {} ({})",
+                    err.message,
+                    err.code
+                );
             }
-            resp.result
-                .unwrap_or(Value::Object(Default::default()))
+            resp.result.unwrap_or(Value::Object(Default::default()))
         }
         other => bail!("expected initialize response, got: {other:?}"),
     };

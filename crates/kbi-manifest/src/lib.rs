@@ -22,7 +22,10 @@ pub enum ManifestError {
 
 impl ManifestError {
     pub(crate) fn invalid(field: impl Into<String>, reason: impl Into<String>) -> Self {
-        ManifestError::Invalid { field: field.into(), reason: reason.into() }
+        ManifestError::Invalid {
+            field: field.into(),
+            reason: reason.into(),
+        }
     }
 }
 
@@ -81,7 +84,9 @@ impl Manifest {
 
     /// The declared `skill://` resource, if any.
     pub fn skill_resource(&self) -> Option<&ResourceDecl> {
-        self.resources.iter().find(|r| r.uri.starts_with("skill://"))
+        self.resources
+            .iter()
+            .find(|r| r.uri.starts_with("skill://"))
     }
 }
 
@@ -362,7 +367,10 @@ pub struct ToolUseInSampling {
 
 impl Default for ToolUseInSampling {
     fn default() -> Self {
-        ToolUseInSampling { allowed: false, own_tools_only: true }
+        ToolUseInSampling {
+            allowed: false,
+            own_tools_only: true,
+        }
     }
 }
 
@@ -377,7 +385,10 @@ pub struct ContentInspection {
 
 impl Default for ContentInspection {
     fn default() -> Self {
-        ContentInspection { allow_system_prompt: true, max_message_length: default_max_message_length() }
+        ContentInspection {
+            allow_system_prompt: true,
+            max_message_length: default_max_message_length(),
+        }
     }
 }
 

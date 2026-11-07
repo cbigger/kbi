@@ -13,7 +13,12 @@ use serde_json::{json, Value};
 struct Echo;
 
 impl Handler for Echo {
-    async fn handle_request(&self, ctx: RequestContext, method: String, params: Value) -> Result<Value, RpcError> {
+    async fn handle_request(
+        &self,
+        ctx: RequestContext,
+        method: String,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         match method.as_str() {
             "echo" => Ok(params),
             "whoami" => Ok(json!(ctx.session().session_id())),

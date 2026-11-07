@@ -81,7 +81,8 @@ mod tests {
 
     #[test]
     fn parse_response_error() {
-        let input = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#;
+        let input =
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#;
         let msg = parse(input).unwrap();
         assert!(matches!(msg, Message::Response(r) if r.error.is_some()));
     }
@@ -90,7 +91,9 @@ mod tests {
     fn parse_notification() {
         let input = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
         let msg = parse(input).unwrap();
-        assert!(matches!(msg, Message::Notification(n) if n.method == "notifications/tools/list_changed"));
+        assert!(
+            matches!(msg, Message::Notification(n) if n.method == "notifications/tools/list_changed")
+        );
     }
 
     #[test]

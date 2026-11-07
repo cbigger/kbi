@@ -20,7 +20,7 @@ pub async fn initiate_tools_refetch(
     server_writers: &mut HashMap<String, FramedWriter>,
 ) {
     let kernel_id = id_map.insert(
-        None, // kernel-internal request
+        None,                                        // kernel-internal request
         crate::jsonrpc::types::RequestId::Number(0), // placeholder original ID
         server_name.to_string(),
         protocol::METHOD_TOOLS_LIST.to_string(),
@@ -137,7 +137,11 @@ mod tests {
         let permitted: HashSet<String> = servers.iter().map(|s| s.to_string()).collect();
         AgentSession::new(
             agent_id,
-            crate::security::peercred::PeerCredentials { uid: 1000, gid: 1000, pid: 1 },
+            crate::security::peercred::PeerCredentials {
+                uid: 1000,
+                gid: 1000,
+                pid: 1,
+            },
             Some("test-user".into()),
             permitted,
         )

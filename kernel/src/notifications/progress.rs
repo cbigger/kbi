@@ -71,7 +71,10 @@ pub async fn handle_server_progress(
     );
 
     if let Some(writer) = agent_writers.get_mut(&agent_id) {
-        if let Err(e) = writer.write_message(&Message::Notification(agent_notif)).await {
+        if let Err(e) = writer
+            .write_message(&Message::Notification(agent_notif))
+            .await
+        {
             warn!(
                 agent_id = agent_id,
                 error = %e,

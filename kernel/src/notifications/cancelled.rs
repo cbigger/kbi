@@ -18,7 +18,10 @@ pub async fn handle_agent_cancelled(
     let original_id = match extract_request_id(notif) {
         Some(id) => id,
         None => {
-            warn!(agent_id = agent_id, "cancelled notification missing requestId");
+            warn!(
+                agent_id = agent_id,
+                "cancelled notification missing requestId"
+            );
             return;
         }
     };
@@ -59,7 +62,10 @@ pub async fn handle_agent_cancelled(
     };
 
     if let Some(writer) = server_writers.get_mut(&server_name) {
-        if let Err(e) = writer.write_message(&Message::Notification(cancel_notif)).await {
+        if let Err(e) = writer
+            .write_message(&Message::Notification(cancel_notif))
+            .await
+        {
             warn!(
                 server = %server_name,
                 error = %e,

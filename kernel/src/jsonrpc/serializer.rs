@@ -32,7 +32,11 @@ mod tests {
 
     #[test]
     fn round_trip_request() {
-        let req = Request::new(RequestId::Number(42), "tools/call", Some(json!({"name": "foo"})));
+        let req = Request::new(
+            RequestId::Number(42),
+            "tools/call",
+            Some(json!({"name": "foo"})),
+        );
         let json = serialize_request(&req).unwrap();
         let parsed = crate::jsonrpc::parser::parse(&json).unwrap();
         assert!(matches!(parsed, Message::Request(r) if r.id == RequestId::Number(42)));

@@ -45,9 +45,12 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
     // Elicitation is declared per tool like sampling (ADR-0007 d21).
     let mut tools_with_elicitation = serde_json::Map::new();
     for tool in manifest.tools.iter().filter(|t| t.elicitation) {
-        tools_with_elicitation.insert(tool.name.clone(), json!({
-            "purpose": tool.description.as_deref().unwrap_or(""),
-        }));
+        tools_with_elicitation.insert(
+            tool.name.clone(),
+            json!({
+                "purpose": tool.description.as_deref().unwrap_or(""),
+            }),
+        );
     }
     let elicitation_enabled = !tools_with_elicitation.is_empty();
 
@@ -73,11 +76,14 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
     for tool in &manifest.tools {
         if tool.sampling {
             let limits = sampling.map(|s| &s.limits);
-            tools_with.insert(tool.name.clone(), json!({
-                "purpose": tool.description.as_deref().unwrap_or(""),
-                "max_tokens": limits.map(|l| l.max_tokens_per_call).unwrap_or(2000),
-                "max_rounds": limits.map(|l| l.max_rounds_per_invocation).unwrap_or(3),
-            }));
+            tools_with.insert(
+                tool.name.clone(),
+                json!({
+                    "purpose": tool.description.as_deref().unwrap_or(""),
+                    "max_tokens": limits.map(|l| l.max_tokens_per_call).unwrap_or(2000),
+                    "max_rounds": limits.map(|l| l.max_rounds_per_invocation).unwrap_or(3),
+                }),
+            );
         } else {
             tools_without.push(tool.name.clone());
         }
@@ -189,7 +195,9 @@ resources:
         assert_eq!(profile["tool_use_policy"]["cross_service"], "never");
         // Not enforceable or not designed: not shipped (ADR-0018 d9, d10).
         assert!(profile.get("confirmation").is_none());
-        assert!(profile["content_policy"].get("heuristic_inspection").is_none());
+        assert!(profile["content_policy"]
+            .get("heuristic_inspection")
+            .is_none());
         assert_eq!(profile["elicitation_enabled"], false);
     }
 }

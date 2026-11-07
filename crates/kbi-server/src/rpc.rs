@@ -14,7 +14,11 @@ pub struct RpcError {
 
 impl RpcError {
     pub fn new(code: i64, message: impl Into<String>) -> Self {
-        RpcError { code, message: message.into(), data: None }
+        RpcError {
+            code,
+            message: message.into(),
+            data: None,
+        }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::new(-32700, message)
@@ -51,7 +55,11 @@ impl RpcError {
     pub(crate) fn from_value(v: &Value) -> Self {
         RpcError {
             code: v.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-            message: v.get("message").and_then(Value::as_str).unwrap_or("unknown error").to_string(),
+            message: v
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string(),
             data: v.get("data").cloned(),
         }
     }
@@ -74,15 +82,31 @@ pub(crate) fn notification(method: &str, params: Value) -> Value {
 
 /// Classification of an incoming message.
 pub(crate) enum Incoming {
-    Request { id: Value, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: Value, result: Result<Value, RpcError> },
-    Invalid { id: Value, reason: String },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Value,
+        result: Result<Value, RpcError>,
+    },
+    Invalid {
+        id: Value,
+        reason: String,
+    },
 }
 
 pub(crate) fn classify(v: Value) -> Incoming {
     let Value::Object(mut obj) = v else {
-        return Incoming::Invalid { id: Value::Null, reason: "message is not a JSON object".into() };
+        return Incoming::Invalid {
+            id: Value::Null,
+            reason: "message is not a JSON object".into(),
+        };
     };
     let id = obj.remove("id");
     let method = obj.remove("method");
@@ -92,13 +116,25 @@ pub(crate) fn classify(v: Value) -> Incoming {
         (None, Some(Value::String(method))) => Incoming::Notification { method, params },
         (Some(id), None) => {
             if let Some(err) = obj.get("error") {
-                Incoming::Response { id, result: Err(RpcError::from_value(err)) }
+                Incoming::Response {
+                    id,
+                    result: Err(RpcError::from_value(err)),
+                }
             } else if let Some(res) = obj.remove("result") {
-                Incoming::Response { id, result: Ok(res) }
+                Incoming::Response {
+                    id,
+                    result: Ok(res),
+                }
             } else {
-                Incoming::Invalid { id, reason: "response has neither result nor error".into() }
+                Incoming::Invalid {
+                    id,
+                    reason: "response has neither result nor error".into(),
+                }
             }
         }
-        (id, _) => Incoming::Invalid { id: id.unwrap_or(Value::Null), reason: "invalid message".into() },
+        (id, _) => Incoming::Invalid {
+            id: id.unwrap_or(Value::Null),
+            reason: "invalid message".into(),
+        },
     }
 }

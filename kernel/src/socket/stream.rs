@@ -51,10 +51,11 @@ impl FramedReader {
             // Check if we already have a complete line in the buffer.
             if let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
                 let line = self.buf.split_to(pos + 1);
-                let text = std::str::from_utf8(&line[..pos])
-                    .map_err(|e| StreamError::Parse(parser::ParseError::InvalidJson(
-                        serde_json::Error::custom(e),
-                    )))?;
+                let text = std::str::from_utf8(&line[..pos]).map_err(|e| {
+                    StreamError::Parse(parser::ParseError::InvalidJson(serde_json::Error::custom(
+                        e,
+                    )))
+                })?;
 
                 if text.trim().is_empty() {
                     continue;
@@ -78,10 +79,11 @@ impl FramedReader {
                     return Ok(None);
                 }
                 // Partial message at EOF — try to parse what we have.
-                let text = std::str::from_utf8(&self.buf)
-                    .map_err(|e| StreamError::Parse(parser::ParseError::InvalidJson(
-                        serde_json::Error::custom(e),
-                    )))?;
+                let text = std::str::from_utf8(&self.buf).map_err(|e| {
+                    StreamError::Parse(parser::ParseError::InvalidJson(serde_json::Error::custom(
+                        e,
+                    )))
+                })?;
                 if text.trim().is_empty() {
                     return Ok(None);
                 }

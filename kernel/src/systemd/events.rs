@@ -114,11 +114,8 @@ fn parse_properties_changed(
 
     // Parse the signal body: (interface_name, changed_properties, invalidated_properties)
     let body = msg.body();
-    let (_iface, changed, _invalidated): (
-        String,
-        HashMap<String, OwnedValue>,
-        Vec<String>,
-    ) = body.deserialize().ok()?;
+    let (_iface, changed, _invalidated): (String, HashMap<String, OwnedValue>, Vec<String>) =
+        body.deserialize().ok()?;
 
     let active_state = changed
         .get("ActiveState")

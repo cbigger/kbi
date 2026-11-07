@@ -42,7 +42,7 @@ pub fn read_resource(uri: &str, config: &ServerConfig) -> Option<String> {
 fn read_catalog(config: &ServerConfig) -> String {
     let packages = match repository::list_packages(&config.registry_dir) {
         Ok(p) => p,
-        Err(e) => return format!("{{\"error\": \"{e}\"}}")
+        Err(e) => return format!("{{\"error\": \"{e}\"}}"),
     };
 
     let entries: Vec<Value> = packages

@@ -92,11 +92,13 @@ pub fn tool_definitions() -> Vec<Value> {
 
 /// Create a full security profile for a server.
 pub fn handle_create_profile(args: &Value, config: &ServerConfig) -> Result<String> {
-    let manifest_yaml = args.get("manifest_yaml")
+    let manifest_yaml = args
+        .get("manifest_yaml")
         .and_then(|v| v.as_str())
         .context("missing manifest_yaml argument")?;
 
-    let ring = args.get("ring")
+    let ring = args
+        .get("ring")
         .and_then(|v| v.as_u64())
         .context("missing ring argument")? as u8;
 
@@ -106,7 +108,9 @@ pub fn handle_create_profile(args: &Value, config: &ServerConfig) -> Result<Stri
     if ring < m.trust.minimum_ring {
         bail!(
             "ring {} is below manifest minimum_ring {} for '{}'",
-            ring, m.trust.minimum_ring, m.name
+            ring,
+            m.trust.minimum_ring,
+            m.name
         );
     }
 
@@ -127,14 +131,17 @@ pub fn handle_create_profile(args: &Value, config: &ServerConfig) -> Result<Stri
     }
 
     // 5. Write audit entry.
-    write_audit_entry(config, &json!({
-        "action": "create_profile",
-        "server": m.name,
-        "ring": ring,
-        "service_path": units.service_path,
-        "socket_path": units.socket_path,
-        "profile_path": profile_path,
-    }));
+    write_audit_entry(
+        config,
+        &json!({
+            "action": "create_profile",
+            "server": m.name,
+            "ring": ring,
+            "service_path": units.service_path,
+            "socket_path": units.socket_path,
+            "profile_path": profile_path,
+        }),
+    );
 
     Ok(format!(
         "Profile created for '{}' (ring {}):\n  service: {}\n  socket: {}\n  sampling: {}",
@@ -144,22 +151,33 @@ pub fn handle_create_profile(args: &Value, config: &ServerConfig) -> Result<Stri
 
 /// Change a server's trust ring level.
 pub fn handle_set_trust_level(args: &Value, config: &ServerConfig) -> Result<String> {
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name")?;
-    let ring = args.get("ring")
+    let ring = args
+        .get("ring")
         .and_then(|v| v.as_u64())
         .context("missing ring")? as u8;
-    let manifest_yaml = args.get("manifest_yaml")
+    let manifest_yaml = args
+        .get("manifest_yaml")
         .and_then(|v| v.as_str())
         .context("missing manifest_yaml")?;
 
     let m = manifest::parse(manifest_yaml)?;
     if m.name != server_name {
-        bail!("manifest name '{}' does not match server_name '{}'", m.name, server_name);
+        bail!(
+            "manifest name '{}' does not match server_name '{}'",
+            m.name,
+            server_name
+        );
     }
     if ring < m.trust.minimum_ring {
-        bail!("ring {} is below manifest minimum_ring {}", ring, m.trust.minimum_ring);
+        bail!(
+            "ring {} is below manifest minimum_ring {}",
+            ring,
+            m.trust.minimum_ring
+        );
     }
 
     info!(server = %server_name, ring = ring, "changing trust level");
@@ -171,24 +189,31 @@ pub fn handle_set_trust_level(args: &Value, config: &ServerConfig) -> Result<Str
         tracing::warn!(error = %e, "daemon-reload failed");
     }
 
-    write_audit_entry(config, &json!({
-        "action": "set_trust_level",
-        "server": server_name,
-        "ring": ring,
-        "service_path": units.service_path,
-        "socket_path": units.socket_path,
-        "profile_path": profile_path,
-    }));
+    write_audit_entry(
+        config,
+        &json!({
+            "action": "set_trust_level",
+            "server": server_name,
+            "ring": ring,
+            "service_path": units.service_path,
+            "socket_path": units.socket_path,
+            "profile_path": profile_path,
+        }),
+    );
 
-    Ok(format!("Trust level for '{server_name}' set to ring {ring}"))
+    Ok(format!(
+        "Trust level for '{server_name}' set to ring {ring}"
+    ))
 }
 
 /// Grant an agent access to a server.
 pub fn handle_grant_permission(args: &Value) -> Result<String> {
-    let username = args.get("username")
+    let username = args
+        .get("username")
         .and_then(|v| v.as_str())
         .context("missing username")?;
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name")?;
 
@@ -199,10 +224,12 @@ pub fn handle_grant_permission(args: &Value) -> Result<String> {
 
 /// Revoke an agent's access to a server.
 pub fn handle_revoke_permission(args: &Value) -> Result<String> {
-    let username = args.get("username")
+    let username = args
+        .get("username")
         .and_then(|v| v.as_str())
         .context("missing username")?;
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name")?;
 
@@ -218,7 +245,11 @@ pub fn handle_audit(config: &ServerConfig) -> Result<String> {
         Ok(content) => {
             // Return the last 50 lines.
             let lines: Vec<&str> = content.lines().collect();
-            let start = if lines.len() > 50 { lines.len() - 50 } else { 0 };
+            let start = if lines.len() > 50 {
+                lines.len() - 50
+            } else {
+                0
+            };
             Ok(lines[start..].join("\n"))
         }
         Err(_) => Ok("No audit entries yet.".into()),
@@ -227,7 +258,8 @@ pub fn handle_audit(config: &ServerConfig) -> Result<String> {
 
 /// Read and return a server's sampling profile.
 pub fn handle_get_sampling_profile(args: &Value, config: &ServerConfig) -> Result<String> {
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name")?;
 

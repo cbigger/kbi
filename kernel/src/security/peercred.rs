@@ -207,6 +207,11 @@ mod tests {
         // No kbi-server-* groups exist on a dev machine.
         let servers = resolve_permitted_servers(&username, gid, &["postgres", "github"]);
         // Should return empty (no kbi-server-* groups for the current user).
-        assert!(servers.is_empty() || servers.iter().all(|s| ["postgres", "github"].contains(&s.as_str())));
+        assert!(
+            servers.is_empty()
+                || servers
+                    .iter()
+                    .all(|s| ["postgres", "github"].contains(&s.as_str()))
+        );
     }
 }

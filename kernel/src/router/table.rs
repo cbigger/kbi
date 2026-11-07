@@ -122,8 +122,7 @@ impl RoutingTable {
 
     /// Register prompts from a server's `prompts/list` response.
     pub fn register_prompts(&mut self, server: &str, prompts: Vec<Value>) {
-        self.prompts
-            .retain(|_, v| v.server != server);
+        self.prompts.retain(|_, v| v.server != server);
 
         for prompt_schema in prompts {
             let name = prompt_schema
@@ -162,10 +161,7 @@ impl RoutingTable {
 
     /// Get all tools for a specific server (with their full schemas).
     pub fn tools_for_server(&self, server: &str) -> Vec<&ToolEntry> {
-        self.tools
-            .values()
-            .filter(|e| e.server == server)
-            .collect()
+        self.tools.values().filter(|e| e.server == server).collect()
     }
 
     /// Get all registered tools across all servers.

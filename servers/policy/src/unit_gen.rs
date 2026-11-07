@@ -4,9 +4,9 @@ use anyhow::{bail, Context, Result};
 use tracing::info;
 
 use crate::manifest::Manifest;
-use kbi_manifest::NetworkMode;
 use crate::ring_defaults;
 use crate::ServerConfig;
+use kbi_manifest::NetworkMode;
 
 /// Result of unit file generation.
 pub struct GeneratedUnits {
@@ -30,8 +30,8 @@ pub fn generate(manifest: &Manifest, ring: u8, config: &ServerConfig) -> Result<
 
     // Load socket template.
     let socket_template_path = Path::new(&config.templates_dir).join("server.socket.template");
-    let socket_template = std::fs::read_to_string(&socket_template_path)
-        .context("failed to read socket template")?;
+    let socket_template =
+        std::fs::read_to_string(&socket_template_path).context("failed to read socket template")?;
 
     // Build the service unit content.
     let service_content = render_service(&service_template, manifest, ring, config)?;
@@ -60,7 +60,10 @@ pub fn generate(manifest: &Manifest, ring: u8, config: &ServerConfig) -> Result<
         "unit files generated"
     );
 
-    Ok(GeneratedUnits { service_path, socket_path })
+    Ok(GeneratedUnits {
+        service_path,
+        socket_path,
+    })
 }
 
 fn render_service(
@@ -94,7 +97,11 @@ fn render_service(
             caps.push(cap.clone());
         }
     }
-    let capabilities = if caps.is_empty() { String::new() } else { caps.join(" ") };
+    let capabilities = if caps.is_empty() {
+        String::new()
+    } else {
+        caps.join(" ")
+    };
 
     // Network config (ring 1 only — ring 2 always PrivateNetwork=yes).
     let network_config = if ring == 2 {
@@ -138,10 +145,7 @@ fn render_service(
     let extra_write = if manifest.trust.filesystem.extra_write_paths.is_empty() {
         String::new()
     } else {
-        format!(
-            " {}",
-            manifest.trust.filesystem.extra_write_paths.join(" ")
-        )
+        format!(" {}", manifest.trust.filesystem.extra_write_paths.join(" "))
     };
 
     // Resource limits (use ring defaults, ring 2 is hardcoded in template).
@@ -217,25 +221,30 @@ mod tests {
         std::fs::write(
             base.join("ring-defaults/ring1.yaml"),
             include_str!("../../../config/ring-defaults/ring1.yaml"),
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             base.join("ring-defaults/ring2.yaml"),
             include_str!("../../../config/ring-defaults/ring2.yaml"),
-        ).unwrap();
+        )
+        .unwrap();
 
         // Write templates.
         std::fs::write(
             base.join("templates/ring1.service.template"),
             include_str!("../../../units/templates/ring1.service.template"),
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             base.join("templates/ring2.service.template"),
             include_str!("../../../units/templates/ring2.service.template"),
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(
             base.join("templates/server.socket.template"),
             include_str!("../../../units/templates/server.socket.template"),
-        ).unwrap();
+        )
+        .unwrap();
 
         let config = ServerConfig {
             unit_dir: base.join("units").to_str().unwrap().into(),

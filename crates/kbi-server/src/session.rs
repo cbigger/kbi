@@ -105,12 +105,27 @@ impl SessionHandle {
         let n = self.inner.next_request.fetch_add(1, Ordering::Relaxed);
         let id = json!(format!("srv-{n}"));
         let (done, wait) = oneshot::channel();
-        self.inner.pending.lock().expect("pending lock").insert(id_key(&id), done);
-        if self.inner.tx.send(rpc::request(id.clone(), method, params)).await.is_err() {
-            self.inner.pending.lock().expect("pending lock").remove(&id_key(&id));
+        self.inner
+            .pending
+            .lock()
+            .expect("pending lock")
+            .insert(id_key(&id), done);
+        if self
+            .inner
+            .tx
+            .send(rpc::request(id.clone(), method, params))
+            .await
+            .is_err()
+        {
+            self.inner
+                .pending
+                .lock()
+                .expect("pending lock")
+                .remove(&id_key(&id));
             return Err(RpcError::session_closed());
         }
-        wait.await.unwrap_or_else(|_| Err(RpcError::session_closed()))
+        wait.await
+            .unwrap_or_else(|_| Err(RpcError::session_closed()))
     }
 
     /// Send a notification to the client.
@@ -127,12 +142,19 @@ impl SessionHandle {
     }
 
     fn complete(&self, id: &Value, result: Result<Value, RpcError>) {
-        let waiter = self.inner.pending.lock().expect("pending lock").remove(&id_key(id));
+        let waiter = self
+            .inner
+            .pending
+            .lock()
+            .expect("pending lock")
+            .remove(&id_key(id));
         match waiter {
             Some(w) => {
                 let _ = w.send(result);
             }
-            None => debug!(session = self.inner.id, id = %id, "response for unknown request ignored"),
+            None => {
+                debug!(session = self.inner.id, id = %id, "response for unknown request ignored")
+            }
         }
     }
 
@@ -238,14 +260,23 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, max: usize) -> std::
         let consumed = found.unwrap_or(buf.len());
         reader.consume(consumed);
         if found.is_some() {
-            return Ok(if too_long { Line::TooLong } else { Line::Message(line) });
+            return Ok(if too_long {
+                Line::TooLong
+            } else {
+                Line::Message(line)
+            });
         }
     }
 }
 
 /// Run one session until the client closes the connection.
-pub(crate) async fn run<H, R, W>(handler: Arc<H>, mut reader: R, mut writer: W, max_message_bytes: usize, id: u64)
-where
+pub(crate) async fn run<H, R, W>(
+    handler: Arc<H>,
+    mut reader: R,
+    mut writer: W,
+    max_message_bytes: usize,
+    id: u64,
+) where
     H: Handler,
     R: AsyncBufRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -291,7 +322,10 @@ where
             Ok(Line::Message(l)) => l,
             Ok(Line::TooLong) => {
                 session
-                    .send(rpc::response(Value::Null, Err(RpcError::invalid_request("message too large"))))
+                    .send(rpc::response(
+                        Value::Null,
+                        Err(RpcError::invalid_request("message too large")),
+                    ))
                     .await;
                 continue;
             }
@@ -303,7 +337,12 @@ where
         let value: Value = match serde_json::from_slice(&line) {
             Ok(v) => v,
             Err(e) => {
-                session.send(rpc::response(Value::Null, Err(RpcError::parse_error(e.to_string())))).await;
+                session
+                    .send(rpc::response(
+                        Value::Null,
+                        Err(RpcError::parse_error(e.to_string())),
+                    ))
+                    .await;
                 continue;
             }
         };
@@ -314,7 +353,10 @@ where
                     session.send(rpc::response(id, Ok(json!({})))).await;
                     continue;
                 }
-                let ctx = RequestContext { session: session.clone(), request_id: id.clone() };
+                let ctx = RequestContext {
+                    session: session.clone(),
+                    request_id: id.clone(),
+                };
                 let h = handler.clone();
                 let s = session.clone();
                 let key = id_key(&id);
@@ -333,7 +375,11 @@ where
             Incoming::Notification { method, params } => {
                 if method == "notifications/cancelled" {
                     if let Some(rid) = params.get("requestId") {
-                        if let Some(task) = in_flight.lock().expect("in-flight lock").remove(&id_key(rid)) {
+                        if let Some(task) = in_flight
+                            .lock()
+                            .expect("in-flight lock")
+                            .remove(&id_key(rid))
+                        {
                             // The cancelled request gets no response (MCP cancellation).
                             task.abort();
                         }
@@ -345,7 +391,9 @@ where
             }
             Incoming::Response { id, result } => session.complete(&id, result),
             Incoming::Invalid { id, reason } => {
-                session.send(rpc::response(id, Err(RpcError::invalid_request(reason)))).await;
+                session
+                    .send(rpc::response(id, Err(RpcError::invalid_request(reason))))
+                    .await;
             }
         }
     }

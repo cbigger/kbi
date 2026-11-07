@@ -45,7 +45,11 @@ impl AgentSession {
     }
 
     /// Builder-style helper to set the declared client capabilities.
-    pub fn with_capabilities(mut self, supports_sampling: bool, supports_elicitation: bool) -> Self {
+    pub fn with_capabilities(
+        mut self,
+        supports_sampling: bool,
+        supports_elicitation: bool,
+    ) -> Self {
         self.supports_sampling = supports_sampling;
         self.supports_elicitation = supports_elicitation;
         self
@@ -76,8 +80,15 @@ mod tests {
 
     #[test]
     fn may_access_server() {
-        let creds = PeerCredentials { uid: 1000, gid: 1000, pid: 42 };
-        let permitted: HashSet<String> = ["postgres", "github"].iter().map(|s| s.to_string()).collect();
+        let creds = PeerCredentials {
+            uid: 1000,
+            gid: 1000,
+            pid: 42,
+        };
+        let permitted: HashSet<String> = ["postgres", "github"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let session = AgentSession::new(1, creds, Some("agent-test".into()), permitted);
 
         assert!(session.may_access_server("postgres"));
@@ -87,7 +98,11 @@ mod tests {
 
     #[test]
     fn empty_permissions_denies_all() {
-        let creds = PeerCredentials { uid: 1000, gid: 1000, pid: 42 };
+        let creds = PeerCredentials {
+            uid: 1000,
+            gid: 1000,
+            pid: 42,
+        };
         let session = AgentSession::new(1, creds, None, HashSet::new());
 
         assert!(!session.may_access_server("postgres"));

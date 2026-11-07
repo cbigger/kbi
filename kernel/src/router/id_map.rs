@@ -108,7 +108,8 @@ impl IdMap {
 
         let kernel_progress_token = agent_progress_token.as_ref().map(|_| {
             let token = format!("kbi-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
-            self.progress_tokens.insert(token.clone(), kernel_id.clone());
+            self.progress_tokens
+                .insert(token.clone(), kernel_id.clone());
             token
         });
 
@@ -196,9 +197,9 @@ impl IdMap {
         agent_id: u64,
         original_id: &RequestId,
     ) -> Option<(&RequestId, &PendingRequest)> {
-        self.pending.iter().find(|(_, v)| {
-            v.agent_id == Some(agent_id) && v.original_id == *original_id
-        })
+        self.pending
+            .iter()
+            .find(|(_, v)| v.agent_id == Some(agent_id) && v.original_id == *original_id)
     }
 
     /// Remove all pending requests for a given agent (on disconnect).
@@ -215,7 +216,8 @@ impl IdMap {
             }
         });
         // Clean up progress tokens for removed requests.
-        self.progress_tokens.retain(|_, kid| !removed_ids.contains(kid));
+        self.progress_tokens
+            .retain(|_, kid| !removed_ids.contains(kid));
         removed
     }
 
@@ -232,7 +234,8 @@ impl IdMap {
         });
         // Clean up progress tokens for removed requests.
         let removed_ids: Vec<_> = removed.iter().map(|(k, _)| k.clone()).collect();
-        self.progress_tokens.retain(|_, kid| !removed_ids.contains(kid));
+        self.progress_tokens
+            .retain(|_, kid| !removed_ids.contains(kid));
         removed
     }
 }
@@ -245,7 +248,12 @@ mod tests {
     #[test]
     fn insert_and_remove() {
         let mut map = IdMap::new();
-        let kid = map.insert(Some(1), RequestId::Number(42), "postgres".into(), "tools/call".into());
+        let kid = map.insert(
+            Some(1),
+            RequestId::Number(42),
+            "postgres".into(),
+            "tools/call".into(),
+        );
 
         assert_eq!(map.pending_count(), 1);
 
@@ -268,9 +276,24 @@ mod tests {
     #[test]
     fn remove_by_agent() {
         let mut map = IdMap::new();
-        map.insert(Some(1), RequestId::Number(1), "pg".into(), "tools/call".into());
-        map.insert(Some(1), RequestId::Number(2), "gh".into(), "tools/call".into());
-        map.insert(Some(2), RequestId::Number(3), "pg".into(), "tools/call".into());
+        map.insert(
+            Some(1),
+            RequestId::Number(1),
+            "pg".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(1),
+            RequestId::Number(2),
+            "gh".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(2),
+            RequestId::Number(3),
+            "pg".into(),
+            "tools/call".into(),
+        );
 
         let removed = map.remove_by_agent(1);
         assert_eq!(removed.len(), 2);
@@ -280,9 +303,24 @@ mod tests {
     #[test]
     fn remove_by_server() {
         let mut map = IdMap::new();
-        map.insert(Some(1), RequestId::Number(1), "pg".into(), "tools/call".into());
-        map.insert(Some(2), RequestId::Number(2), "pg".into(), "tools/call".into());
-        map.insert(Some(1), RequestId::Number(3), "gh".into(), "tools/call".into());
+        map.insert(
+            Some(1),
+            RequestId::Number(1),
+            "pg".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(2),
+            RequestId::Number(2),
+            "pg".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(1),
+            RequestId::Number(3),
+            "gh".into(),
+            "tools/call".into(),
+        );
 
         let removed = map.remove_by_server("pg");
         assert_eq!(removed.len(), 2);
@@ -353,7 +391,12 @@ mod tests {
             "tools/call".into(),
             Some(json!("agent-token-1")),
         );
-        map.insert(Some(2), RequestId::Number(20), "pg".into(), "tools/call".into());
+        map.insert(
+            Some(2),
+            RequestId::Number(20),
+            "pg".into(),
+            "tools/call".into(),
+        );
 
         let kernel_token = kernel_token.unwrap();
         map.remove_by_agent(1);
@@ -397,18 +440,30 @@ mod tests {
         assert_eq!(map.get(&kid).unwrap().sampling_round_count, 3);
 
         // Unknown ID returns None.
-        assert_eq!(
-            map.increment_sampling_round(&RequestId::Number(999)),
-            None
-        );
+        assert_eq!(map.increment_sampling_round(&RequestId::Number(999)), None);
     }
 
     #[test]
     fn iter_scans_pending() {
         let mut map = IdMap::new();
-        map.insert(Some(1), RequestId::Number(1), "pg".into(), "tools/call".into());
-        map.insert(Some(2), RequestId::Number(2), "gh".into(), "tools/list".into());
-        map.insert(Some(1), RequestId::Number(3), "pg".into(), "tools/call".into());
+        map.insert(
+            Some(1),
+            RequestId::Number(1),
+            "pg".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(2),
+            RequestId::Number(2),
+            "gh".into(),
+            "tools/list".into(),
+        );
+        map.insert(
+            Some(1),
+            RequestId::Number(3),
+            "pg".into(),
+            "tools/call".into(),
+        );
 
         let pg_calls: Vec<_> = map
             .iter()
@@ -420,8 +475,18 @@ mod tests {
     #[test]
     fn find_by_original_id() {
         let mut map = IdMap::new();
-        map.insert(Some(1), RequestId::Number(42), "pg".into(), "tools/call".into());
-        map.insert(Some(2), RequestId::Number(42), "gh".into(), "tools/call".into());
+        map.insert(
+            Some(1),
+            RequestId::Number(42),
+            "pg".into(),
+            "tools/call".into(),
+        );
+        map.insert(
+            Some(2),
+            RequestId::Number(42),
+            "gh".into(),
+            "tools/call".into(),
+        );
 
         // Find agent 1's request with original ID 42.
         let (_kid, pending) = map.find_by_original_id(1, &RequestId::Number(42)).unwrap();

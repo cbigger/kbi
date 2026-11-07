@@ -57,7 +57,14 @@ mod tests {
     fn handles_all_log_levels() {
         // Verify no panics for all MCP log levels.
         for level in &[
-            "debug", "info", "notice", "warning", "error", "critical", "alert", "emergency",
+            "debug",
+            "info",
+            "notice",
+            "warning",
+            "error",
+            "critical",
+            "alert",
+            "emergency",
             "unknown",
         ] {
             let notif = Notification {

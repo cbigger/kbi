@@ -80,7 +80,10 @@ mod tests {
     fn derived_names() {
         assert_eq!(server_group("postgres"), "kbi-server-postgres");
         assert_eq!(server_account("postgres"), "kbi-mcp-postgres");
-        assert_eq!(per_agent_unit_instance("notes", "alice"), "kbi-mcp-notes@alice");
+        assert_eq!(
+            per_agent_unit_instance("notes", "alice"),
+            "kbi-mcp-notes@alice"
+        );
         assert_eq!(core_fs_unit_instance("root"), "kbi-core-fs@root");
         // Longest server name still fits a 31-character account name.
         assert!(server_account(&"a".repeat(crate::SERVER_NAME_MAX)).len() <= 31);
@@ -89,17 +92,35 @@ mod tests {
 
     #[test]
     fn socket_paths_are_separated_by_kind() {
-        assert_eq!(system_server_socket("policy"), PathBuf::from("/run/kbi/system/policy.sock"));
-        assert_eq!(installed_server_socket("policy"), PathBuf::from("/run/kbi/servers/policy.sock"));
-        assert_eq!(core_fs_socket("alice"), PathBuf::from("/run/kbi/agents/alice/core-fs.sock"));
+        assert_eq!(
+            system_server_socket("policy"),
+            PathBuf::from("/run/kbi/system/policy.sock")
+        );
+        assert_eq!(
+            installed_server_socket("policy"),
+            PathBuf::from("/run/kbi/servers/policy.sock")
+        );
+        assert_eq!(
+            core_fs_socket("alice"),
+            PathBuf::from("/run/kbi/agents/alice/core-fs.sock")
+        );
         // The collision from audit finding A5 cannot occur: an installed server
         // named core-fs-alice lives in a different directory from alice's core-fs.
-        assert_ne!(installed_server_socket("core-fs-alice"), core_fs_socket("alice"));
+        assert_ne!(
+            installed_server_socket("core-fs-alice"),
+            core_fs_socket("alice")
+        );
         assert_eq!(
             per_agent_server_socket("notes", "alice"),
             PathBuf::from("/run/kbi/agents/alice/notes.sock")
         );
-        assert_eq!(server_egress_socket("github"), PathBuf::from("/run/kbi/egress/servers/github.sock"));
-        assert_eq!(agent_egress_socket("claude"), PathBuf::from("/run/kbi/egress/agents/claude.sock"));
+        assert_eq!(
+            server_egress_socket("github"),
+            PathBuf::from("/run/kbi/egress/servers/github.sock")
+        );
+        assert_eq!(
+            agent_egress_socket("claude"),
+            PathBuf::from("/run/kbi/egress/agents/claude.sock")
+        );
     }
 }

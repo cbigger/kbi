@@ -28,15 +28,15 @@ use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
 use boot::sequence::{SamplingProfile, TierConfig};
-use sampling::SamplingState;
 use config::KernelConfig;
 use jsonrpc::types::{Message, Notification, Request, Response, RpcError};
 use mcp::protocol;
+use router::aggregator;
 use router::dispatch::{self, DispatchAction};
 use router::id_map::IdMap;
 use router::meta_tools;
 use router::table::RoutingTable;
-use router::aggregator;
+use sampling::SamplingState;
 use security::peercred;
 use security::request_gate::{self, GateDecision};
 use sessions::{AgentSession, ServerSession};
@@ -159,11 +159,8 @@ async fn main() -> Result<()> {
             }
 
             // Subscribe to unit state change events (boot sequence step 12).
-            match systemd::events::subscribe_unit_changes(
-                client.connection(),
-                client.unit_prefix(),
-            )
-            .await
+            match systemd::events::subscribe_unit_changes(client.connection(), client.unit_prefix())
+                .await
             {
                 Ok(mut events_rx) => {
                     // Spawn a task to log unit state changes.
@@ -258,9 +255,7 @@ async fn handle_server_messages(
                                     "server {server_name} disconnected"
                                 )),
                             );
-                            if let Err(e) =
-                                writer.write_message(&Message::Response(resp)).await
-                            {
+                            if let Err(e) = writer.write_message(&Message::Response(resp)).await {
                                 warn!(
                                     agent_id = agent_id,
                                     error = %e,
@@ -348,11 +343,7 @@ async fn handle_server_messages(
 }
 
 /// Route a server→client request (sampling, elicitation, roots/list).
-async fn handle_server_request(
-    request: Request,
-    server_name: &str,
-    kernel: &Arc<Mutex<Kernel>>,
-) {
+async fn handle_server_request(request: Request, server_name: &str, kernel: &Arc<Mutex<Kernel>>) {
     match request.method.as_str() {
         protocol::METHOD_SAMPLING_CREATE_MESSAGE => {
             sampling::relay::handle_sampling_request(request, server_name, kernel).await;
@@ -389,10 +380,8 @@ async fn handle_server_request(
                 method = %other,
                 "unexpected server→client request method"
             );
-            let response = Response::error(
-                request.id,
-                RpcError::method_not_found(other.to_string()),
-            );
+            let response =
+                Response::error(request.id, RpcError::method_not_found(other.to_string()));
             let mut k = kernel.lock().await;
             if let Some(writer) = k.server_writers.get_mut(server_name) {
                 let _ = writer.write_message(&Message::Response(response)).await;
@@ -469,8 +458,7 @@ async fn handle_agent_connection(
     kernel: Arc<Mutex<Kernel>>,
 ) -> Result<()> {
     // 1. Extract peer credentials before splitting the stream.
-    let creds = peercred::extract(&stream)
-        .context("failed to extract peer credentials")?;
+    let creds = peercred::extract(&stream).context("failed to extract peer credentials")?;
 
     info!(
         uid = creds.uid,
@@ -533,11 +521,8 @@ async fn handle_agent_connection(
     };
 
     // 5. Perform MCP handshake with instructions.
-    let client_info = mcp::handshake::handshake_as_server(
-        &mut reader,
-        &mut writer,
-        Some(&instructions),
-    ).await?;
+    let client_info =
+        mcp::handshake::handshake_as_server(&mut reader, &mut writer, Some(&instructions)).await?;
 
     // 6. Assign agent ID and store session state.
     let agent_id = {
@@ -546,7 +531,10 @@ async fn handle_agent_connection(
     };
 
     let session = AgentSession::new(agent_id, creds, username, permitted_servers)
-        .with_capabilities(client_info.supports_sampling, client_info.supports_elicitation);
+        .with_capabilities(
+            client_info.supports_sampling,
+            client_info.supports_elicitation,
+        );
     info!(
         agent_id = agent_id,
         client_info = %client_info,
@@ -662,7 +650,10 @@ async fn write_to_agent(
     if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
         writer.write_message(&Message::Response(response)).await?;
     } else {
-        warn!(agent_id = agent_id, "agent gone before response could be sent");
+        warn!(
+            agent_id = agent_id,
+            "agent gone before response could be sent"
+        );
     }
     Ok(())
 }
@@ -680,10 +671,8 @@ async fn handle_agent_request(
 
     match action {
         DispatchAction::Initialize { request } => {
-            let resp = Response::error(
-                request.id,
-                RpcError::invalid_request("already initialized"),
-            );
+            let resp =
+                Response::error(request.id, RpcError::invalid_request("already initialized"));
             write_to_agent(kernel, agent_id, resp).await?;
         }
 
@@ -828,19 +817,30 @@ async fn handle_agent_request(
                         "resources/read".to_string(),
                     );
 
-                    match meta_tools::build_read_skill_request(&request, &k.routing_table, kernel_id.clone()) {
+                    match meta_tools::build_read_skill_request(
+                        &request,
+                        &k.routing_table,
+                        kernel_id.clone(),
+                    ) {
                         Ok((server, forwarded_request)) => {
                             match k.server_writers.get_mut(&server) {
                                 Some(server_writer) => {
-                                    if let Err(e) = server_writer.write_message(&Message::Request(forwarded_request)).await {
+                                    if let Err(e) = server_writer
+                                        .write_message(&Message::Request(forwarded_request))
+                                        .await
+                                    {
                                         warn!(server = %server, error = %e, "failed to forward read_skill");
                                         k.id_map.remove(&kernel_id);
                                         let resp = Response::error(
                                             original_id,
-                                            RpcError::internal_error(format!("server {server} unavailable")),
+                                            RpcError::internal_error(format!(
+                                                "server {server} unavailable"
+                                            )),
                                         );
                                         if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
-                                            let _ = writer.write_message(&Message::Response(resp)).await;
+                                            let _ = writer
+                                                .write_message(&Message::Response(resp))
+                                                .await;
                                         }
                                     }
                                 }
@@ -848,10 +848,13 @@ async fn handle_agent_request(
                                     k.id_map.remove(&kernel_id);
                                     let resp = Response::error(
                                         original_id,
-                                        RpcError::internal_error(format!("server {namespace} not connected")),
+                                        RpcError::internal_error(format!(
+                                            "server {namespace} not connected"
+                                        )),
                                     );
                                     if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
-                                        let _ = writer.write_message(&Message::Response(resp)).await;
+                                        let _ =
+                                            writer.write_message(&Message::Response(resp)).await;
                                     }
                                 }
                             }
@@ -874,22 +877,23 @@ async fn handle_agent_request(
             }
         }
 
-        DispatchAction::ForwardToServer { server, mut request } => {
+        DispatchAction::ForwardToServer {
+            server,
+            mut request,
+        } => {
             let mut k = kernel.lock().await;
 
             // Request gate: check that the agent is permitted to access this server.
             if let Some(session) = k.agent_sessions.get(&agent_id) {
-                if let GateDecision::Deny { reason } = request_gate::check_request(session, &server) {
+                if let GateDecision::Deny { reason } = request_gate::check_request(session, &server)
+                {
                     warn!(
                         agent_id = agent_id,
                         server = %server,
                         reason = %reason,
                         "request denied by gate"
                     );
-                    let resp = Response::error(
-                        request.id,
-                        RpcError::invalid_request(reason),
-                    );
+                    let resp = Response::error(request.id, RpcError::invalid_request(reason));
                     if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
                         let _ = writer.write_message(&Message::Response(resp)).await;
                     }
@@ -899,27 +903,37 @@ async fn handle_agent_request(
 
             // Record resource subscriptions before forwarding.
             if request.method == protocol::METHOD_RESOURCES_SUBSCRIBE {
-                if let Some(uri) = request.params.as_ref()
+                if let Some(uri) = request
+                    .params
+                    .as_ref()
                     .and_then(|p| p.get("uri"))
                     .and_then(|v| v.as_str())
                 {
                     notifications::resources::record_subscription(
-                        uri, agent_id, &mut k.resource_subscriptions,
+                        uri,
+                        agent_id,
+                        &mut k.resource_subscriptions,
                     );
                 }
             } else if request.method == protocol::METHOD_RESOURCES_UNSUBSCRIBE {
-                if let Some(uri) = request.params.as_ref()
+                if let Some(uri) = request
+                    .params
+                    .as_ref()
                     .and_then(|p| p.get("uri"))
                     .and_then(|v| v.as_str())
                 {
                     notifications::resources::record_unsubscription(
-                        uri, agent_id, &mut k.resource_subscriptions,
+                        uri,
+                        agent_id,
+                        &mut k.resource_subscriptions,
                     );
                 }
             }
 
             // Extract progress token if present, rewrite with kernel token.
-            let agent_progress_token = request.params.as_ref()
+            let agent_progress_token = request
+                .params
+                .as_ref()
                 .and_then(|p| p.get("_meta"))
                 .and_then(|m| m.get("progressToken"))
                 .cloned();
@@ -945,7 +959,8 @@ async fn handle_agent_request(
                     .and_then(|p| p.get("name"))
                     .and_then(|v| v.as_str())
                 {
-                    k.id_map.set_originating_tool(&kernel_id, tool_name.to_string());
+                    k.id_map
+                        .set_originating_tool(&kernel_id, tool_name.to_string());
                 }
             }
 
@@ -962,7 +977,10 @@ async fn handle_agent_request(
 
             match k.server_writers.get_mut(&server) {
                 Some(server_writer) => {
-                    if let Err(e) = server_writer.write_message(&Message::Request(request)).await {
+                    if let Err(e) = server_writer
+                        .write_message(&Message::Request(request))
+                        .await
+                    {
                         warn!(server = %server, error = %e, "failed to forward request");
                         k.id_map.remove(&kernel_id);
                         let resp = Response::error(

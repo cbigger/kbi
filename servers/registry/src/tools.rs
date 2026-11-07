@@ -111,7 +111,8 @@ pub fn tool_definitions() -> Vec<Value> {
 
 /// Install a package into the registry.
 pub fn handle_install(args: &Value, config: &ServerConfig) -> Result<String> {
-    let source = args.get("source")
+    let source = args
+        .get("source")
         .and_then(|v| v.as_str())
         .context("missing source argument")?;
 
@@ -125,13 +126,16 @@ pub fn handle_install(args: &Value, config: &ServerConfig) -> Result<String> {
         skill_stub::ensure_skill_md(&info.package_dir, &info.manifest)?;
     }
 
-    write_audit_entry(config, &json!({
-        "action": "install",
-        "server": info.manifest.name,
-        "version": info.manifest.version,
-        "source": source,
-        "skill_stub_generated": stub_generated,
-    }));
+    write_audit_entry(
+        config,
+        &json!({
+            "action": "install",
+            "server": info.manifest.name,
+            "version": info.manifest.version,
+            "source": source,
+            "skill_stub_generated": stub_generated,
+        }),
+    );
 
     let manifest_yaml = std::fs::read_to_string(info.package_dir.join("kbi-manifest.yaml"))
         .unwrap_or_else(|_| String::new());
@@ -141,14 +145,19 @@ pub fn handle_install(args: &Value, config: &ServerConfig) -> Result<String> {
         info.manifest.name,
         info.manifest.version,
         info.package_dir.display(),
-        if stub_generated { "auto-generated stub" } else { "provided by package" },
+        if stub_generated {
+            "auto-generated stub"
+        } else {
+            "provided by package"
+        },
         manifest_yaml,
     ))
 }
 
 /// Uninstall a package from the registry.
 pub fn handle_uninstall(args: &Value, config: &ServerConfig) -> Result<String> {
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name argument")?;
 
@@ -156,17 +165,21 @@ pub fn handle_uninstall(args: &Value, config: &ServerConfig) -> Result<String> {
 
     repository::remove_package(server_name, &config.registry_dir)?;
 
-    write_audit_entry(config, &json!({
-        "action": "uninstall",
-        "server": server_name,
-    }));
+    write_audit_entry(
+        config,
+        &json!({
+            "action": "uninstall",
+            "server": server_name,
+        }),
+    );
 
     Ok(format!("Uninstalled '{server_name}'"))
 }
 
 /// Search installed packages by name or description.
 pub fn handle_search(args: &Value, config: &ServerConfig) -> Result<String> {
-    let query = args.get("query")
+    let query = args
+        .get("query")
         .and_then(|v| v.as_str())
         .context("missing query argument")?;
 
@@ -201,7 +214,8 @@ pub fn handle_search(args: &Value, config: &ServerConfig) -> Result<String> {
 
 /// Return the manifest YAML for an installed server.
 pub fn handle_get_manifest(args: &Value, config: &ServerConfig) -> Result<String> {
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name argument")?;
 
@@ -236,10 +250,12 @@ pub fn handle_list_installed(config: &ServerConfig) -> Result<String> {
 
 /// Update an installed package with a new version.
 pub fn handle_update(args: &Value, config: &ServerConfig) -> Result<String> {
-    let server_name = args.get("server_name")
+    let server_name = args
+        .get("server_name")
         .and_then(|v| v.as_str())
         .context("missing server_name argument")?;
-    let source = args.get("source")
+    let source = args
+        .get("source")
         .and_then(|v| v.as_str())
         .context("missing source argument")?;
 
@@ -265,12 +281,15 @@ pub fn handle_update(args: &Value, config: &ServerConfig) -> Result<String> {
         skill_stub::ensure_skill_md(&info.package_dir, &info.manifest)?;
     }
 
-    write_audit_entry(config, &json!({
-        "action": "update",
-        "server": server_name,
-        "version": info.manifest.version,
-        "source": source,
-    }));
+    write_audit_entry(
+        config,
+        &json!({
+            "action": "update",
+            "server": server_name,
+            "version": info.manifest.version,
+            "source": source,
+        }),
+    );
 
     Ok(format!(
         "Updated '{}' to v{}",
@@ -280,7 +299,8 @@ pub fn handle_update(args: &Value, config: &ServerConfig) -> Result<String> {
 
 /// Validate a package without installing it.
 pub fn handle_validate_package(args: &Value) -> Result<String> {
-    let source = args.get("source")
+    let source = args
+        .get("source")
         .and_then(|v| v.as_str())
         .context("missing source argument")?;
 
@@ -291,11 +311,23 @@ pub fn handle_validate_package(args: &Value) -> Result<String> {
         "Package '{}' v{} is valid.\n",
         info.manifest.name, info.manifest.version
     );
-    out.push_str(&format!("  Runtime: {} ({})\n", info.manifest.runtime.runtime_type, info.manifest.runtime.entry.as_deref().unwrap_or("none")));
-    out.push_str(&format!("  Minimum ring: {}\n", info.manifest.trust.minimum_ring));
+    out.push_str(&format!(
+        "  Runtime: {} ({})\n",
+        info.manifest.runtime.runtime_type,
+        info.manifest.runtime.entry.as_deref().unwrap_or("none")
+    ));
+    out.push_str(&format!(
+        "  Minimum ring: {}\n",
+        info.manifest.trust.minimum_ring
+    ));
     out.push_str(&format!("  Tools: {}\n", info.manifest.tools.len()));
-    out.push_str(&format!("  SKILL.md: {}\n",
-        if info.has_skill_md { "present" } else { "missing (will be auto-generated on install)" }
+    out.push_str(&format!(
+        "  SKILL.md: {}\n",
+        if info.has_skill_md {
+            "present"
+        } else {
+            "missing (will be auto-generated on install)"
+        }
     ));
 
     Ok(out)
@@ -381,11 +413,8 @@ resources:
     fn install_and_list() {
         let (src, _registry, config) = setup();
 
-        let result = handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        let result =
+            handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
         assert!(result.contains("Installed 'test-server'"));
         assert!(result.contains("auto-generated stub"));
 
@@ -398,17 +427,9 @@ resources:
     fn install_and_uninstall() {
         let (src, _registry, config) = setup();
 
-        handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
 
-        let result = handle_uninstall(
-            &json!({ "server_name": "test-server" }),
-            &config,
-        )
-        .unwrap();
+        let result = handle_uninstall(&json!({ "server_name": "test-server" }), &config).unwrap();
         assert!(result.contains("Uninstalled"));
 
         let result = handle_list_installed(&config).unwrap();
@@ -419,11 +440,7 @@ resources:
     fn search_packages() {
         let (src, _registry, config) = setup();
 
-        handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
 
         let result = handle_search(&json!({ "query": "test" }), &config).unwrap();
         assert!(result.contains("test-server"));
@@ -436,17 +453,10 @@ resources:
     fn get_manifest_returns_yaml() {
         let (src, _registry, config) = setup();
 
-        handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
 
-        let result = handle_get_manifest(
-            &json!({ "server_name": "test-server" }),
-            &config,
-        )
-        .unwrap();
+        let result =
+            handle_get_manifest(&json!({ "server_name": "test-server" }), &config).unwrap();
         assert!(result.contains("name: test-server"));
         assert!(result.contains("version: 1.0.0"));
     }
@@ -455,10 +465,8 @@ resources:
     fn validate_package_ok() {
         let (src, _registry, _config) = setup();
 
-        let result = handle_validate_package(
-            &json!({ "source": src.path().to_str().unwrap() }),
-        )
-        .unwrap();
+        let result =
+            handle_validate_package(&json!({ "source": src.path().to_str().unwrap() })).unwrap();
         assert!(result.contains("is valid"));
         assert!(result.contains("SKILL.md: missing"));
     }
@@ -468,10 +476,8 @@ resources:
         let (src, _registry, _config) = setup();
         fs::write(src.path().join("SKILL.md"), "# Test\n").unwrap();
 
-        let result = handle_validate_package(
-            &json!({ "source": src.path().to_str().unwrap() }),
-        )
-        .unwrap();
+        let result =
+            handle_validate_package(&json!({ "source": src.path().to_str().unwrap() })).unwrap();
         assert!(result.contains("SKILL.md: present"));
     }
 
@@ -479,11 +485,7 @@ resources:
     fn update_package() {
         let (src, _registry, config) = setup();
 
-        handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
 
         let result = handle_update(
             &json!({ "server_name": "test-server", "source": src.path().to_str().unwrap() }),
@@ -497,11 +499,7 @@ resources:
     fn update_name_mismatch() {
         let (src, _registry, config) = setup();
 
-        handle_install(
-            &json!({ "source": src.path().to_str().unwrap() }),
-            &config,
-        )
-        .unwrap();
+        handle_install(&json!({ "source": src.path().to_str().unwrap() }), &config).unwrap();
 
         let err = handle_update(
             &json!({ "server_name": "wrong-name", "source": src.path().to_str().unwrap() }),

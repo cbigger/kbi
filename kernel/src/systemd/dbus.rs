@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use tracing::{debug, info};
-use zbus::Connection;
 use zbus::zvariant::OwnedObjectPath;
+use zbus::Connection;
 
 const SYSTEMD_DEST: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
@@ -12,8 +12,16 @@ const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
 /// One entry of the manager's ListUnits reply: (name, description, load_state,
 /// active_state, sub_state, following, unit_path, job_id, job_type, job_path).
 type ListUnitsEntry = (
-    String, String, String, String, String,
-    String, OwnedObjectPath, u32, String, OwnedObjectPath,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    OwnedObjectPath,
+    u32,
+    String,
+    OwnedObjectPath,
 );
 
 /// Summary info for a systemd unit.
@@ -153,8 +161,10 @@ impl SystemdClient {
         // ListUnits returns a complex tuple array.
         // Each entry: (name, description, load_state, active_state, sub_state,
         //              following, unit_path, job_id, job_type, job_path)
-        let units: Vec<ListUnitsEntry> =
-            proxy.call("ListUnits", &()).await.context("failed to list units")?;
+        let units: Vec<ListUnitsEntry> = proxy
+            .call("ListUnits", &())
+            .await
+            .context("failed to list units")?;
 
         let kbi_units = units
             .into_iter()
@@ -195,14 +205,9 @@ impl SystemdClient {
 
     /// Create a proxy for the systemd1 Manager interface.
     async fn manager_proxy(&self) -> Result<zbus::Proxy<'_>> {
-        let proxy = zbus::Proxy::new(
-            &self.connection,
-            SYSTEMD_DEST,
-            SYSTEMD_PATH,
-            MANAGER_IFACE,
-        )
-        .await
-        .context("failed to create systemd Manager proxy")?;
+        let proxy = zbus::Proxy::new(&self.connection, SYSTEMD_DEST, SYSTEMD_PATH, MANAGER_IFACE)
+            .await
+            .context("failed to create systemd Manager proxy")?;
         Ok(proxy)
     }
 }

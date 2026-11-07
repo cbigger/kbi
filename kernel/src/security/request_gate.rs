@@ -34,18 +34,32 @@ mod tests {
 
     #[test]
     fn allow_permitted_server() {
-        let creds = PeerCredentials { uid: 1000, gid: 1000, pid: 1 };
+        let creds = PeerCredentials {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
         let permitted: HashSet<String> = ["postgres"].iter().map(|s| s.to_string()).collect();
         let session = AgentSession::new(1, creds, Some("agent-test".into()), permitted);
 
-        assert!(matches!(check_request(&session, "postgres"), GateDecision::Allow));
+        assert!(matches!(
+            check_request(&session, "postgres"),
+            GateDecision::Allow
+        ));
     }
 
     #[test]
     fn deny_unpermitted_server() {
-        let creds = PeerCredentials { uid: 1000, gid: 1000, pid: 1 };
+        let creds = PeerCredentials {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
         let session = AgentSession::new(1, creds, None, HashSet::new());
 
-        assert!(matches!(check_request(&session, "postgres"), GateDecision::Deny { .. }));
+        assert!(matches!(
+            check_request(&session, "postgres"),
+            GateDecision::Deny { .. }
+        ));
     }
 }

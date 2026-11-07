@@ -151,10 +151,7 @@ mod tests {
             "postgres",
             vec![json!({"name": "query"}), json!({"name": "list_tables"})],
         );
-        table.register_tools(
-            "github",
-            vec![json!({"name": "create_pr"})],
-        );
+        table.register_tools("github", vec![json!({"name": "create_pr"})]);
         table
     }
 
@@ -169,7 +166,10 @@ mod tests {
     #[test]
     fn aggregate_tools_filtered_by_permission() {
         let table = make_table();
-        let permitted: HashSet<String> = ["core-fs", "postgres"].iter().map(|s| s.to_string()).collect();
+        let permitted: HashSet<String> = ["core-fs", "postgres"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         let result = aggregate_tools_for_agent(&table, None, None, &permitted);
         let tools = result["tools"].as_array().unwrap();
@@ -184,8 +184,10 @@ mod tests {
     #[test]
     fn aggregate_tools_tier_filtering() {
         let table = make_table();
-        let permitted: HashSet<String> =
-            ["core-fs", "postgres", "github"].iter().map(|s| s.to_string()).collect();
+        let permitted: HashSet<String> = ["core-fs", "postgres", "github"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         let tier_config = TierConfig {
             tier1: vec!["core-fs".into()],
@@ -193,12 +195,7 @@ mod tests {
             agent_overrides: Default::default(),
         };
 
-        let result = aggregate_tools_for_agent(
-            &table,
-            Some(&tier_config),
-            None,
-            &permitted,
-        );
+        let result = aggregate_tools_for_agent(&table, Some(&tier_config), None, &permitted);
         let tools = result["tools"].as_array().unwrap();
         // Only core-fs tools (tier 1): 2 tools.
         assert_eq!(tools.len(), 2);
@@ -211,8 +208,10 @@ mod tests {
     #[test]
     fn aggregate_tools_tier_with_agent_override() {
         let table = make_table();
-        let permitted: HashSet<String> =
-            ["core-fs", "postgres", "github"].iter().map(|s| s.to_string()).collect();
+        let permitted: HashSet<String> = ["core-fs", "postgres", "github"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         let mut overrides = std::collections::HashMap::new();
         overrides.insert(

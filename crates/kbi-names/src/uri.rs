@@ -32,7 +32,10 @@ mod tests {
     fn round_trip() {
         let w = to_wire(DEFAULT_SCHEME, "notes", "file:///home/u/notes.md");
         assert_eq!(w, "kbi://notes/file:///home/u/notes.md");
-        assert_eq!(from_wire(DEFAULT_SCHEME, &w), Some(("notes", "file:///home/u/notes.md")));
+        assert_eq!(
+            from_wire(DEFAULT_SCHEME, &w),
+            Some(("notes", "file:///home/u/notes.md"))
+        );
     }
 
     #[test]
@@ -41,13 +44,19 @@ mod tests {
         assert_eq!(w, "kbi://notes/file:///{path}");
         // A client expands the template; the expansion reverses to the server's form.
         let expanded = w.replace("{path}", "a/b.md");
-        assert_eq!(from_wire(DEFAULT_SCHEME, &expanded), Some(("notes", "file:///a/b.md")));
+        assert_eq!(
+            from_wire(DEFAULT_SCHEME, &expanded),
+            Some(("notes", "file:///a/b.md"))
+        );
     }
 
     #[test]
     fn query_and_fragment_are_carried_as_text() {
         let w = to_wire(DEFAULT_SCHEME, "db", "pg://schema/t?x=1#frag");
-        assert_eq!(from_wire(DEFAULT_SCHEME, &w), Some(("db", "pg://schema/t?x=1#frag")));
+        assert_eq!(
+            from_wire(DEFAULT_SCHEME, &w),
+            Some(("db", "pg://schema/t?x=1#frag"))
+        );
     }
 
     #[test]

@@ -94,8 +94,14 @@ pub fn extract_usage_tokens(usage: &serde_json::Value) -> Option<u64> {
     if let Some(total) = usage.get("totalTokens").and_then(|v| v.as_u64()) {
         return Some(total);
     }
-    let input = usage.get("inputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let output = usage.get("outputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let input = usage
+        .get("inputTokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let output = usage
+        .get("outputTokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     if input == 0 && output == 0 {
         None
     } else {

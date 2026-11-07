@@ -116,7 +116,12 @@ mod tests {
         );
         map.set_originating_tool(&kid, "analyze".into());
         // Unrelated call that should be skipped.
-        map.insert(Some(8), RequestId::Number(1), "github".into(), "tools/call".into());
+        map.insert(
+            Some(8),
+            RequestId::Number(1),
+            "github".into(),
+            "tools/call".into(),
+        );
 
         let active = find_active_tool_call(&map, "postgres").unwrap();
         assert_eq!(active.tool_name, "analyze");
@@ -126,9 +131,19 @@ mod tests {
     #[test]
     fn find_active_returns_newest() {
         let mut map = IdMap::new();
-        let k1 = map.insert(Some(1), RequestId::Number(1), "pg".into(), "tools/call".into());
+        let k1 = map.insert(
+            Some(1),
+            RequestId::Number(1),
+            "pg".into(),
+            "tools/call".into(),
+        );
         map.set_originating_tool(&k1, "analyze".into());
-        let k2 = map.insert(Some(2), RequestId::Number(2), "pg".into(), "tools/call".into());
+        let k2 = map.insert(
+            Some(2),
+            RequestId::Number(2),
+            "pg".into(),
+            "tools/call".into(),
+        );
         map.set_originating_tool(&k2, "explain".into());
 
         let active = find_active_tool_call(&map, "pg").unwrap();
@@ -149,7 +164,12 @@ mod tests {
     #[test]
     fn find_active_ignores_calls_without_tool_name() {
         let mut map = IdMap::new();
-        map.insert(Some(1), RequestId::Number(1), "pg".into(), "tools/call".into());
+        map.insert(
+            Some(1),
+            RequestId::Number(1),
+            "pg".into(),
+            "tools/call".into(),
+        );
         // tool_name deliberately not set.
         assert!(matches!(
             find_active_tool_call(&map, "pg"),

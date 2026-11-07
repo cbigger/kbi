@@ -37,10 +37,7 @@ pub fn check_tool_allowed(profile: &SamplingProfile, tool: &str) -> Result<(), S
 
 /// Run all content-policy checks against a `sampling/createMessage` params
 /// object. Each check short-circuits on the first violation.
-pub fn check_content(
-    profile: &SamplingProfile,
-    params: &Value,
-) -> Result<(), SamplingReject> {
+pub fn check_content(profile: &SamplingProfile, params: &Value) -> Result<(), SamplingReject> {
     // 1. System prompt check.
     if params.get("systemPrompt").is_some() && !profile.system_prompt_allowed() {
         return Err(SamplingReject::ContentPolicyViolation);

@@ -11,46 +11,28 @@ use super::table::RoutingTable;
 pub enum DispatchAction {
     /// Forward to a backend server. Contains the server name and the request
     /// with the namespace stripped from tool/resource/prompt names.
-    ForwardToServer {
-        server: String,
-        request: Request,
-    },
+    ForwardToServer { server: String, request: Request },
 
     /// This is a meta-tool handled by the kernel itself.
-    HandleMetaTool {
-        tool_name: String,
-        request: Request,
-    },
+    HandleMetaTool { tool_name: String, request: Request },
 
     /// This is a `tools/list` request — the kernel aggregates from all servers.
-    AggregateToolsList {
-        request: Request,
-    },
+    AggregateToolsList { request: Request },
 
     /// This is a `resources/list` request — aggregate from all servers.
-    AggregateResourcesList {
-        request: Request,
-    },
+    AggregateResourcesList { request: Request },
 
     /// This is a `prompts/list` request — aggregate from all servers.
-    AggregatePromptsList {
-        request: Request,
-    },
+    AggregatePromptsList { request: Request },
 
     /// This is an `initialize` request from an agent.
-    Initialize {
-        request: Request,
-    },
+    Initialize { request: Request },
 
     /// This is a `ping` — respond immediately.
-    Ping {
-        request: Request,
-    },
+    Ping { request: Request },
 
     /// Return an error response to the sender.
-    Error {
-        response: Response,
-    },
+    Error { response: Response },
 }
 
 /// The kernel-handled meta-tool names (not namespaced).
@@ -58,10 +40,7 @@ pub const META_TOOL_LIST_NAMESPACE: &str = "list_namespace_tools";
 pub const META_TOOL_READ_SKILL: &str = "read_skill";
 
 /// Classify an incoming agent request and determine where it should go.
-pub fn dispatch_agent_request(
-    request: Request,
-    table: &RoutingTable,
-) -> DispatchAction {
+pub fn dispatch_agent_request(request: Request, table: &RoutingTable) -> DispatchAction {
     let method = request.method.as_str();
 
     match method {

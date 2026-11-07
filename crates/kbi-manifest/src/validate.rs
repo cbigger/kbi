@@ -42,7 +42,9 @@ fn validate_runtime(m: &Manifest) -> Result<()> {
     let rt = &m.runtime;
 
     match (rt.runtime_type, &rt.entry) {
-        (RuntimeType::Remote, Some(_)) => return invalid("runtime.entry", "must be omitted for type remote"),
+        (RuntimeType::Remote, Some(_)) => {
+            return invalid("runtime.entry", "must be omitted for type remote")
+        }
         (RuntimeType::Remote, None) => {}
         (_, None) => return invalid("runtime.entry", "is required"),
         (_, Some(entry)) => check_relative_path("runtime.entry", entry)?,
@@ -55,7 +57,9 @@ fn validate_runtime(m: &Manifest) -> Result<()> {
     }
 
     match (rt.transport, &rt.http) {
-        (Transport::Http, None) => return invalid("runtime.http", "is required for transport http"),
+        (Transport::Http, None) => {
+            return invalid("runtime.http", "is required for transport http")
+        }
         (Transport::Http, Some(_)) => {}
         (_, Some(_)) => return invalid("runtime.http", "is only valid for transport http"),
         (_, None) => {}
@@ -65,7 +69,10 @@ fn validate_runtime(m: &Manifest) -> Result<()> {
         && !(rt.transport == Transport::Http
             && rt.http.as_ref().map(|h| h.mode) == Some(HttpMode::Remote))
     {
-        return invalid("runtime.type", "remote requires transport http with mode remote");
+        return invalid(
+            "runtime.type",
+            "remote requires transport http with mode remote",
+        );
     }
 
     if let Some(http) = &rt.http {
@@ -79,7 +86,10 @@ fn validate_runtime(m: &Manifest) -> Result<()> {
                 };
                 validate_endpoint(m, endpoint)?;
                 if http.local_port.is_some() || http.path.is_some() {
-                    return invalid("runtime.http", "local_port and path are only valid for mode local");
+                    return invalid(
+                        "runtime.http",
+                        "local_port and path are only valid for mode local",
+                    );
                 }
             }
             HttpMode::Local => {
@@ -129,13 +139,22 @@ fn validate_endpoint(m: &Manifest, endpoint: &str) -> Result<()> {
     let net = &m.trust.network;
     if https {
         if net.mode != NetworkMode::Proxied {
-            return invalid(field, "an https endpoint requires trust.network.mode proxied");
+            return invalid(
+                field,
+                "an https endpoint requires trust.network.mode proxied",
+            );
         }
         if !net.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host_port)) {
-            return invalid(field, format!("{host_port} must be listed in trust.network.hosts"));
+            return invalid(
+                field,
+                format!("{host_port} must be listed in trust.network.hosts"),
+            );
         }
     } else if net.mode != NetworkMode::Direct {
-        return invalid(field, "a plain http endpoint requires trust.network.mode direct");
+        return invalid(
+            field,
+            "a plain http endpoint requires trust.network.mode direct",
+        );
     }
     Ok(())
 }
@@ -144,7 +163,12 @@ fn validate_trust(m: &Manifest) -> Result<()> {
     let t = &m.trust;
     match t.minimum_ring {
         1 | 2 => {}
-        0 => return invalid("trust.minimum_ring", "Ring 0 can only be granted by root in the approval record"),
+        0 => {
+            return invalid(
+                "trust.minimum_ring",
+                "Ring 0 can only be granted by root in the approval record",
+            )
+        }
         _ => return invalid("trust.minimum_ring", "must be 1 or 2"),
     }
 
@@ -152,12 +176,18 @@ fn validate_trust(m: &Manifest) -> Result<()> {
     match net.mode {
         NetworkMode::None => {
             if !net.destinations.is_empty() || !net.hosts.is_empty() || !net.ports.is_empty() {
-                return invalid("trust.network", "mode none takes no destinations, hosts or ports");
+                return invalid(
+                    "trust.network",
+                    "mode none takes no destinations, hosts or ports",
+                );
             }
         }
         NetworkMode::Direct => {
             if net.destinations.is_empty() {
-                return invalid("trust.network.destinations", "direct mode requires at least one range");
+                return invalid(
+                    "trust.network.destinations",
+                    "direct mode requires at least one range",
+                );
             }
             for d in &net.destinations {
                 check_cidr("trust.network.destinations", d)?;
@@ -168,13 +198,19 @@ fn validate_trust(m: &Manifest) -> Result<()> {
         }
         NetworkMode::Proxied => {
             if net.hosts.is_empty() {
-                return invalid("trust.network.hosts", "proxied mode requires at least one host:port");
+                return invalid(
+                    "trust.network.hosts",
+                    "proxied mode requires at least one host:port",
+                );
             }
             for h in &net.hosts {
                 check_host_port("trust.network.hosts", h)?;
             }
             if !net.destinations.is_empty() {
-                return invalid("trust.network.destinations", "is only valid for direct mode");
+                return invalid(
+                    "trust.network.destinations",
+                    "is only valid for direct mode",
+                );
             }
         }
     }
@@ -190,17 +226,27 @@ fn validate_trust(m: &Manifest) -> Result<()> {
     for c in &t.capabilities {
         let ok = c.len() > 4
             && c.starts_with("CAP_")
-            && c[4..].chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            && c[4..]
+                .chars()
+                .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
         if !ok {
-            return invalid("trust.capabilities", format!("{c:?} is not a capability name"));
+            return invalid(
+                "trust.capabilities",
+                format!("{c:?} is not a capability name"),
+            );
         }
     }
     for s in &t.syscall_extras {
         let ok = s.len() > 1
             && s.starts_with('@')
-            && s[1..].chars().all(|ch| ch.is_ascii_lowercase() || ch == '-');
+            && s[1..]
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch == '-');
         if !ok {
-            return invalid("trust.syscall_extras", format!("{s:?} is not a syscall group"));
+            return invalid(
+                "trust.syscall_extras",
+                format!("{s:?} is not a syscall group"),
+            );
         }
     }
     for p in &t.filesystem.extra_read_paths {
@@ -211,7 +257,10 @@ fn validate_trust(m: &Manifest) -> Result<()> {
     }
 
     if t.home_access != HomeAccess::None && m.runtime.instancing != Instancing::PerAgent {
-        return invalid("trust.home_access", "is only valid with runtime.instancing per-agent");
+        return invalid(
+            "trust.home_access",
+            "is only valid with runtime.instancing per-agent",
+        );
     }
 
     if t.minimum_ring == 2 {
@@ -234,13 +283,16 @@ fn validate_trust(m: &Manifest) -> Result<()> {
 
 fn validate_auth(m: &Manifest) -> Result<()> {
     match (m.auth.auth_type, &m.auth.credential) {
-        (AuthType::None, Some(_)) => invalid("auth.credential", "requires auth.type bearer or oauth"),
+        (AuthType::None, Some(_)) => {
+            invalid("auth.credential", "requires auth.type bearer or oauth")
+        }
         (AuthType::None, None) => Ok(()),
         (_, None) => invalid("auth.credential", "is required for bearer and oauth"),
         (_, Some(c)) => {
             let ok = !c.is_empty()
                 && c.len() <= 64
-                && c.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                && c.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
                 && !c.starts_with('.');
             if ok {
                 Ok(())
@@ -267,11 +319,25 @@ fn validate_tools_and_scopes(m: &Manifest) -> Result<()> {
         }
     }
 
-    let declared: Vec<&str> = m.sampling.iter().flat_map(|s| s.tools_requiring_sampling.iter().map(String::as_str)).collect();
-    check_scope(m, "sampling.tools_requiring_sampling", &declared, |t| t.sampling)?;
-    let declared: Vec<&str> =
-        m.elicitation.iter().flat_map(|e| e.tools_requiring_elicitation.iter().map(String::as_str)).collect();
-    check_scope(m, "elicitation.tools_requiring_elicitation", &declared, |t| t.elicitation)?;
+    let declared: Vec<&str> = m
+        .sampling
+        .iter()
+        .flat_map(|s| s.tools_requiring_sampling.iter().map(String::as_str))
+        .collect();
+    check_scope(m, "sampling.tools_requiring_sampling", &declared, |t| {
+        t.sampling
+    })?;
+    let declared: Vec<&str> = m
+        .elicitation
+        .iter()
+        .flat_map(|e| e.tools_requiring_elicitation.iter().map(String::as_str))
+        .collect();
+    check_scope(
+        m,
+        "elicitation.tools_requiring_elicitation",
+        &declared,
+        |t| t.elicitation,
+    )?;
     Ok(())
 }
 
@@ -284,12 +350,18 @@ fn check_scope(
 ) -> Result<()> {
     for name in listed {
         if !m.tools.iter().any(|t| t.name == *name && flag(t)) {
-            return invalid(field, format!("{name:?} is not a declared tool with the matching flag"));
+            return invalid(
+                field,
+                format!("{name:?} is not a declared tool with the matching flag"),
+            );
         }
     }
     for t in m.tools.iter().filter(|t| flag(t)) {
         if !listed.contains(&t.name.as_str()) {
-            return invalid(field, format!("tool {:?} is flagged but not listed", t.name));
+            return invalid(
+                field,
+                format!("tool {:?} is flagged but not listed", t.name),
+            );
         }
     }
     Ok(())
@@ -298,12 +370,18 @@ fn check_scope(
 fn validate_resources(m: &Manifest) -> Result<()> {
     for r in &m.resources {
         if r.uri.is_empty() || has_control(&r.uri) {
-            return invalid("resources.uri", "must be a non-empty URI without control characters");
+            return invalid(
+                "resources.uri",
+                "must be a non-empty URI without control characters",
+            );
         }
     }
     let skill_prefix = format!("skill://{}/", m.name);
     if !m.resources.iter().any(|r| r.uri.starts_with(&skill_prefix)) {
-        return invalid("resources", format!("a {skill_prefix}SKILL.md resource is required"));
+        return invalid(
+            "resources",
+            format!("a {skill_prefix}SKILL.md resource is required"),
+        );
     }
     Ok(())
 }
@@ -313,8 +391,11 @@ fn validate_config(m: &Manifest) -> Result<()> {
     for c in &m.config {
         let k = c.key.as_str();
         let ok = !k.is_empty()
-            && k.chars().next().is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
-            && k.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+            && k.chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_')
+            && k.chars()
+                .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
         if !ok {
             return invalid("config.key", format!("{k:?} must match [A-Z_][A-Z0-9_]*"));
         }
@@ -322,7 +403,10 @@ fn validate_config(m: &Manifest) -> Result<()> {
             return invalid("config.key", format!("duplicate key {k:?}"));
         }
         if c.secret && c.default.is_some() {
-            return invalid("config.default", format!("secret key {k:?} cannot have a default"));
+            return invalid(
+                "config.default",
+                format!("secret key {k:?} cannot have a default"),
+            );
         }
     }
     Ok(())
@@ -364,7 +448,11 @@ fn check_absolute_path(field: &str, p: &str) -> Result<()> {
     if !p.starts_with('/') || has_control(p) || p.contains('\\') {
         return invalid(field, format!("{p:?} must be an absolute path"));
     }
-    if p != "/" && p[1..].split('/').any(|c| c.is_empty() || c == "." || c == "..") {
+    if p != "/"
+        && p[1..]
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
         return invalid(field, format!("{p:?} must be normalized, without . or .."));
     }
     Ok(())
@@ -378,14 +466,18 @@ fn check_cidr(field: &str, s: &str) -> Result<()> {
     let max = if ip.is_ipv4() { 32 } else { 128 };
     match prefix.parse::<u8>() {
         Ok(n) if n <= max => Ok(()),
-        _ => invalid(field, format!("{s:?} needs a prefix length of at most {max}")),
+        _ => invalid(
+            field,
+            format!("{s:?} needs a prefix length of at most {max}"),
+        ),
     }
 }
 
 /// Whether an authority string carries an explicit port.
 fn has_port(authority: &str) -> bool {
     if let Some(rest) = authority.strip_prefix('[') {
-        rest.split_once(']').is_some_and(|(_, after)| after.starts_with(':'))
+        rest.split_once(']')
+            .is_some_and(|(_, after)| after.starts_with(':'))
     } else {
         authority.contains(':')
     }
@@ -395,14 +487,20 @@ fn has_port(authority: &str) -> bool {
 fn check_host_port(field: &str, s: &str) -> Result<()> {
     let bad = || invalid(field, format!("{s:?} must be host:port"));
     let (host, port) = if let Some(rest) = s.strip_prefix('[') {
-        let Some((h, after)) = rest.split_once(']') else { return bad() };
-        let Some(p) = after.strip_prefix(':') else { return bad() };
+        let Some((h, after)) = rest.split_once(']') else {
+            return bad();
+        };
+        let Some(p) = after.strip_prefix(':') else {
+            return bad();
+        };
         if h.parse::<std::net::Ipv6Addr>().is_err() {
             return bad();
         }
         (h, p)
     } else {
-        let Some((h, p)) = s.rsplit_once(':') else { return bad() };
+        let Some((h, p)) = s.rsplit_once(':') else {
+            return bad();
+        };
         let dns_ok = !h.is_empty()
             && h.len() <= 253
             && h.split('.').all(|label| {
@@ -543,7 +641,10 @@ resources:
     fn architecture_examples_parse() {
         let m = parse(FULL).unwrap();
         assert_eq!(m.name, "postgres");
-        assert_eq!(m.summary(), "PostgreSQL query, schema inspection, and LLM-assisted analysis.");
+        assert_eq!(
+            m.summary(),
+            "PostgreSQL query, schema inspection, and LLM-assisted analysis."
+        );
         assert_eq!(m.mcp.correlation, Correlation::Echo);
         assert_eq!(m.trust.network.mode, NetworkMode::Direct);
         assert!(m.skill_resource().is_some());
@@ -564,7 +665,10 @@ resources:
             "  - name: query\n    arguments:\n      sql: {type: string}\n",
         );
         assert!(err_field(&with_arguments).starts_with("parse"));
-        let with_confirmation = FULL.replace("  purpose: \"Interpret", "  confirmation:\n    required: true\n  purpose: \"Interpret");
+        let with_confirmation = FULL.replace(
+            "  purpose: \"Interpret",
+            "  confirmation:\n    required: true\n  purpose: \"Interpret",
+        );
         assert!(err_field(&with_confirmation).starts_with("parse"));
         let unknown_top = format!("{MINIMAL}surprise: 1\n");
         assert!(err_field(&unknown_top).starts_with("parse"));
@@ -572,9 +676,18 @@ resources:
 
     #[test]
     fn names_are_checked() {
-        assert_eq!(err_field(&MINIMAL.replace("name: word-counter", "name: ../x")), "name");
-        assert_eq!(err_field(&MINIMAL.replace("name: word-counter", "name: policy")), "name");
-        assert_eq!(err_field(&MINIMAL.replace("name: word-counter", "name: My_Server")), "name");
+        assert_eq!(
+            err_field(&MINIMAL.replace("name: word-counter", "name: ../x")),
+            "name"
+        );
+        assert_eq!(
+            err_field(&MINIMAL.replace("name: word-counter", "name: policy")),
+            "name"
+        );
+        assert_eq!(
+            err_field(&MINIMAL.replace("name: word-counter", "name: My_Server")),
+            "name"
+        );
     }
 
     #[test]
@@ -583,17 +696,29 @@ resources:
             let y = MINIMAL.replace("entry: index.js", &format!("entry: \"{bad}\""));
             assert_eq!(err_field(&y), "runtime.entry", "{bad}");
         }
-        let injected = MINIMAL.replace("entry: index.js", "entry: \"index.js\\nExecStartPre=+/bin/sh\"");
+        let injected = MINIMAL.replace(
+            "entry: index.js",
+            "entry: \"index.js\\nExecStartPre=+/bin/sh\"",
+        );
         assert_eq!(err_field(&injected), "runtime.entry");
     }
 
     #[test]
     fn ring_rules() {
-        assert_eq!(err_field(&MINIMAL.replace("minimum_ring: 2", "minimum_ring: 0")), "trust.minimum_ring");
-        assert_eq!(err_field(&MINIMAL.replace("minimum_ring: 2", "minimum_ring: 3")), "trust.minimum_ring");
+        assert_eq!(
+            err_field(&MINIMAL.replace("minimum_ring: 2", "minimum_ring: 0")),
+            "trust.minimum_ring"
+        );
+        assert_eq!(
+            err_field(&MINIMAL.replace("minimum_ring: 2", "minimum_ring: 3")),
+            "trust.minimum_ring"
+        );
         let r2_net = REMOTE.replace("minimum_ring: 1", "minimum_ring: 2");
         assert_eq!(err_field(&r2_net), "trust.network.mode");
-        let r2_cap = MINIMAL.replace("    mode: none\n", "    mode: none\n  capabilities: [CAP_NET_RAW]\n");
+        let r2_cap = MINIMAL.replace(
+            "    mode: none\n",
+            "    mode: none\n  capabilities: [CAP_NET_RAW]\n",
+        );
         assert_eq!(err_field(&r2_cap), "trust.capabilities");
     }
 
@@ -605,9 +730,11 @@ resources:
         assert_eq!(err_field(&bad_cidr), "trust.network.destinations");
         let bad_host = REMOTE.replace("[\"mcp.example.com:443\"]", "[\"mcp.example.com\"]");
         assert_eq!(err_field(&bad_host), "trust.network.hosts");
-        let endpoint_not_listed = REMOTE.replace("[\"mcp.example.com:443\"]", "[\"other.example.com:443\"]");
+        let endpoint_not_listed =
+            REMOTE.replace("[\"mcp.example.com:443\"]", "[\"other.example.com:443\"]");
         assert_eq!(err_field(&endpoint_not_listed), "runtime.http.endpoint");
-        let plain_http_proxied = REMOTE.replace("https://mcp.example.com/mcp", "http://nas.local:8080/mcp");
+        let plain_http_proxied =
+            REMOTE.replace("https://mcp.example.com/mcp", "http://nas.local:8080/mcp");
         assert_eq!(err_field(&plain_http_proxied), "runtime.http.endpoint");
         let resolver_proxied = REMOTE.replace("    hosts:", "    resolver: system\n    hosts:");
         assert_eq!(err_field(&resolver_proxied), "trust.network.resolver");
@@ -616,26 +743,47 @@ resources:
     #[test]
     fn plain_http_uses_direct_mode() {
         let y = REMOTE
-            .replace("https://mcp.example.com/mcp", "http://192.168.1.20:8080/mcp")
-            .replace("    mode: proxied\n    hosts: [\"mcp.example.com:443\"]", "    mode: direct\n    destinations: [\"192.168.1.20/32\"]\n    ports: [8080]");
+            .replace(
+                "https://mcp.example.com/mcp",
+                "http://192.168.1.20:8080/mcp",
+            )
+            .replace(
+                "    mode: proxied\n    hosts: [\"mcp.example.com:443\"]",
+                "    mode: direct\n    destinations: [\"192.168.1.20/32\"]\n    ports: [8080]",
+            );
         assert!(parse(&y).is_ok(), "{:?}", parse(&y));
     }
 
     #[test]
     fn scope_consistency() {
-        let unlisted = FULL.replace("  tools_requiring_sampling: [analyze]", "  tools_requiring_sampling: []");
+        let unlisted = FULL.replace(
+            "  tools_requiring_sampling: [analyze]",
+            "  tools_requiring_sampling: []",
+        );
         assert_eq!(err_field(&unlisted), "sampling.tools_requiring_sampling");
         let unknown = FULL.replace("[analyze]", "[analyze, query]");
         assert_eq!(err_field(&unknown), "sampling.tools_requiring_sampling");
-        let elicit = FULL.replace("    sampling: true\n", "    sampling: true\n    elicitation: true\n");
-        assert_eq!(err_field(&elicit), "elicitation.tools_requiring_elicitation");
+        let elicit = FULL.replace(
+            "    sampling: true\n",
+            "    sampling: true\n    elicitation: true\n",
+        );
+        assert_eq!(
+            err_field(&elicit),
+            "elicitation.tools_requiring_elicitation"
+        );
     }
 
     #[test]
     fn per_agent_and_home_access() {
-        let home_shared = MINIMAL.replace("    mode: none\n", "    mode: none\n  home_access: read-only\n");
+        let home_shared = MINIMAL.replace(
+            "    mode: none\n",
+            "    mode: none\n  home_access: read-only\n",
+        );
         assert_eq!(err_field(&home_shared), "trust.home_access");
-        let per_agent = home_shared.replace("  transport: stdio\n", "  transport: stdio\n  instancing: per-agent\n");
+        let per_agent = home_shared.replace(
+            "  transport: stdio\n",
+            "  transport: stdio\n  instancing: per-agent\n",
+        );
         let m = parse(&per_agent).unwrap();
         assert_eq!(m.runtime.instancing, Instancing::PerAgent);
         assert_eq!(m.trust.home_access, HomeAccess::ReadOnly);
@@ -645,21 +793,39 @@ resources:
 
     #[test]
     fn skill_resource_required() {
-        let y = MINIMAL.replace("  - uri: \"skill://word-counter/SKILL.md\"\n", "  - uri: \"skill://other/SKILL.md\"\n");
+        let y = MINIMAL.replace(
+            "  - uri: \"skill://word-counter/SKILL.md\"\n",
+            "  - uri: \"skill://other/SKILL.md\"\n",
+        );
         assert_eq!(err_field(&y), "resources");
     }
 
     #[test]
     fn config_keys() {
-        assert_eq!(err_field(&FULL.replace("key: MAX_ROWS", "key: max-rows")), "config.key");
-        assert_eq!(err_field(&FULL.replace("key: MAX_ROWS", "key: DATABASE_URL")), "config.key");
-        let secret_default = FULL.replace("    secret: true\n", "    secret: true\n    default: \"x\"\n");
+        assert_eq!(
+            err_field(&FULL.replace("key: MAX_ROWS", "key: max-rows")),
+            "config.key"
+        );
+        assert_eq!(
+            err_field(&FULL.replace("key: MAX_ROWS", "key: DATABASE_URL")),
+            "config.key"
+        );
+        let secret_default = FULL.replace(
+            "    secret: true\n",
+            "    secret: true\n    default: \"x\"\n",
+        );
         assert_eq!(err_field(&secret_default), "config.default");
     }
 
     #[test]
     fn auth_rules() {
-        assert_eq!(err_field(&REMOTE.replace("  credential: oauth\n", "")), "auth.credential");
-        assert_eq!(err_field(&REMOTE.replace("credential: oauth", "credential: ../oauth")), "auth.credential");
+        assert_eq!(
+            err_field(&REMOTE.replace("  credential: oauth\n", "")),
+            "auth.credential"
+        );
+        assert_eq!(
+            err_field(&REMOTE.replace("credential: oauth", "credential: ../oauth")),
+            "auth.credential"
+        );
     }
 }

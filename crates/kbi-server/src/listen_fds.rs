@@ -32,7 +32,9 @@ pub fn parse(
     let Some(count) = listen_fds.and_then(|n| n.parse::<RawFd>().ok()) else {
         return Vec::new();
     };
-    let names: Vec<&str> = listen_fdnames.map(|n| n.split(':').collect()).unwrap_or_default();
+    let names: Vec<&str> = listen_fdnames
+        .map(|n| n.split(':').collect())
+        .unwrap_or_default();
     (0..count.max(0))
         .map(|i| {
             let name = names.get(i as usize).copied().unwrap_or("unknown");
@@ -47,7 +49,12 @@ pub fn take_from_env() -> Vec<(RawFd, String)> {
     let pid = std::env::var("LISTEN_PID").ok();
     let fds = std::env::var("LISTEN_FDS").ok();
     let names = std::env::var("LISTEN_FDNAMES").ok();
-    let result = parse(pid.as_deref(), fds.as_deref(), names.as_deref(), std::process::id());
+    let result = parse(
+        pid.as_deref(),
+        fds.as_deref(),
+        names.as_deref(),
+        std::process::id(),
+    );
     // Called once at startup, before other threads read the environment.
     std::env::remove_var("LISTEN_PID");
     std::env::remove_var("LISTEN_FDS");
@@ -87,7 +94,10 @@ mod tests {
     #[test]
     fn parses_named_descriptors() {
         let fds = parse(Some("42"), Some("2"), Some("mcp:control"), 42);
-        assert_eq!(fds, vec![(3, "mcp".to_string()), (4, "control".to_string())]);
+        assert_eq!(
+            fds,
+            vec![(3, "mcp".to_string()), (4, "control".to_string())]
+        );
     }
 
     #[test]
@@ -105,6 +115,9 @@ mod tests {
 
     #[test]
     fn unnamed_descriptors() {
-        assert_eq!(parse(Some("42"), Some("1"), None, 42), vec![(3, "unknown".to_string())]);
+        assert_eq!(
+            parse(Some("42"), Some("1"), None, 42),
+            vec![(3, "unknown".to_string())]
+        );
     }
 }

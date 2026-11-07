@@ -6,9 +6,7 @@ use tracing::debug;
 ///
 /// Sends `READY=0` and `STATUS=Booting...` — corresponds to boot sequence step 4.
 pub fn notify_booting() {
-    let _ = sd_notify::notify(&[
-        sd_notify::NotifyState::Status("Booting..."),
-    ]);
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::Status("Booting...")]);
     debug!("sd_notify: STATUS=Booting...");
 }
 
@@ -45,10 +43,7 @@ pub fn spawn_watchdog_task() -> Option<tokio::task::JoinHandle<()>> {
     // Ping at half the timeout, as recommended by systemd documentation.
     let interval = Duration::from_micros(usec / 2);
 
-    debug!(
-        interval_ms = interval.as_millis(),
-        "spawning watchdog task"
-    );
+    debug!(interval_ms = interval.as_millis(), "spawning watchdog task");
 
     Some(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
