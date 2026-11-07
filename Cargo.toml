@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/kbi-names",
     "kernel",
     "servers/policy",
     "servers/registry",
@@ -28,3 +29,5 @@ libc = "0.2"
 futures-lite = "2"
 serde_yaml = "0.9"
 tempfile = "3"
+sha2 = "0.10"
+kbi-names = { path = "crates/kbi-names" }
