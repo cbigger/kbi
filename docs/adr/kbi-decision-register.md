@@ -1,0 +1,414 @@
+# KBI Decision Register
+
+Date: 2026-11-05
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0021, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+
+Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
+
+---
+
+## 1. Purpose and principles
+
+| Decision | Source |
+|---|---|
+| KBI keeps the client's context small while giving access to every permitted server: a short directly listed tool set, a map of everything else, and detail on demand. Changes that affect what a client sees are judged against this. | 0019 d1 |
+| Root is root. The security model protects against non-root components (untrusted servers, packages, agents, compromised unprivileged KBI components), never against root. KBI never refuses, taints or penalizes the results of root's own changes. | 0008 context and alternatives, 0009 context and alternatives, 0014 d12; restated as a principle for Revision 3 |
+| Follow Linux conventions: agent accounts behave like ordinary accounts, `useradd` and `userdel` semantics apply, and systemd customization is respected. | 0011 context and d6 to d10, 0008 d18 |
+| The kernel is mechanism (routing, enforcement, attribution, delivery). Policy and presentation live in servers. | 0019 alternatives, 0017 d4 |
+| The target is personal Linux desktops: one agent account and its sub-agents, with a modest number of servers. | 0017 context |
+
+## 2. Components
+
+| Decision | Source |
+|---|---|
+| One message router (the kernel) plus three single-purpose helpers that are not MCP servers: kbi-apply, kbi-shim and kbi-egress. | 0006 d1 |
+| The `kbi` CLI includes `kbi connect`, a stdio bridge for MCP clients. | 0014 d1 |
+| System servers: policy, registry, sampling and agent-gateway (shared), and core-fs (one instance per agent). | 0003 d1, 0017 d7 |
+| Shared crates: `kbi-names` (server-name grammar, shipped-name list, username check), `kbi-manifest` (one manifest definition, replacing the duplicated structs), and the KBI server helper crate (sd_listen_fds, multiple sessions, correlation echo). | 0011 d13; kernel-defect review (manifest crate); 0007 d2 and d11 |
+
+## 3. Server transport contract
+
+| Decision | Source |
+|---|---|
+| Sockets are `Accept=no`. Stdin is null, stdout and stderr go to the journal, and the listening descriptor is named `mcp` (sd_listen_fds). | 0001 d1 and d2 |
+| A native server accepts any number of connections, and each connection is an independent MCP session. | 0007 d2 |
+| Framing is newline-delimited JSON-RPC, the same as MCP stdio framing. | 0001 d3 |
+| Server sockets are mode 0660, group `kbi-system`. Only the kernel and root can connect. | 0001 d2, Revision 2 conventions |
+| Transports are socket, stdio and http (local or remote). Stdio and http servers run behind kbi-shim. | 0005 d1 to d5 |
+| The shim starts one stdio child per kernel connection. A child that exits closes only its own connection, and the shim exits when no connections remain. | 0007 d3 |
+| The shim holds one Streamable HTTP session per kernel connection. | 0007 d4 |
+| Ring 2 allows socket and stdio transports only, with network mode `none`. Remote HTTP and direct or proxied network access require Ring 1 or higher. | 0005 d9 |
+
+## 4. Socket and unit naming
+
+| Socket | Path | Source |
+|---|---|---|
+| Agent listener | `/run/kbi/kernel.sock` (0660 root:kbi-agents) | Revision 2, 0014 d3 |
+| Kernel control | `/run/kbi/kernel-control.sock` (0600, owner kbi-kernel; peer must be uid 0) | 0009 d12 |
+| kbi-apply units | `/run/kbi/apply-units.sock` (0660 root:kbi-apply-units) | Revision 2, 0008 d10 |
+| kbi-apply admin | `/run/kbi/apply-admin.sock` (0600 root; peer must be uid 0) | 0009 d4 |
+| System servers | `/run/kbi/system/<name>.sock` | 0011 d1 |
+| Installed servers | `/run/kbi/servers/<name>.sock` | 0011 d1 |
+| Per-agent core-fs | `/run/kbi/agents/<user>/core-fs.sock` | 0011 d1, 0014 d13 |
+| Per-agent installed servers | `/run/kbi/agents/<user>/<server>.sock`, units `kbi-mcp-<server>@<user>` | 0020 d13 |
+| Server egress | `/run/kbi/egress/servers/<server>.sock`, unit `kbi-egress@<server>` | 0011 d1, 0012 d1 |
+| Agent egress | `/run/kbi/egress/agents/<user>.sock`, unit `kbi-agent-egress@<user>` | 0011 d1, 0016 d3 |
+
+- `socket_pattern` is removed. Socket paths are fixed by the platform. (0011 d2)
+- Unit templates use `%i`, never `%I`, enforced by CI. (0011 d12)
+- Per-agent units use the username as the instance name and run with `User=%i`. (0011 d11)
+
+## 5. Names on the wire
+
+| Decision | Source |
+|---|---|
+| Server names: lowercase letters and digits, single internal hyphens, starting with a letter, at most 20 characters, no underscores. | 0004 d2, 0011 d3, 0013 d9 |
+| Server names are unique. The shipped servers occupy `policy`, `registry`, `sampling`, `agent-gw` and `core-fs`. No other names are reserved. | 0011 d4 |
+| One server instance per package. Installing a package again under another name (`--as`) is not supported. | 0011 d5 |
+| Tool and prompt wire names are `<server>__<name>`. A name that is valid and fits the budget passes through unchanged. Any other name is mapped: invalid characters become `_`, `_<first 6 hex of SHA-256 of the original name>` is appended, and the result is truncated to fit. The mapping depends only on the server and original name. | 0013 d1 to d4 |
+| A mapped-name collision gets a 12-character hash and is reported. No tool is excluded. | 0013 d5 |
+| The original name is exposed in `_meta` as `dev.kbi/originalName` and in `list_namespace_tools`. The install review shows mapped names. | 0013 d6 and d7 |
+| `max_wire_name` defaults to 64; the minimum is 32. | 0013 d8 |
+| The routing table is authoritative. Splitting on the first `__` is used only as a fallback. | 0013 d10 |
+| The default separator is `__` (validated). | 0004 d6, 0018 d11 |
+| Duplicate names within one server: the first listed wins, duplicates are reported, and there is no `tool_collision` setting. | 0018 d12 |
+| Logs and the CLI show the readable `server/tool` form. | 0004 d1 |
+| Resource URIs become `kbi://<server>/<original verbatim>`. Reversal is textual: the server name runs up to the first `/`. Templates survive. | 0013 d12 to d14 |
+| Outbound rewriting covers resource lists and template lists, `resources/read` contents, `resources/updated`, `resource_link` and embedded resources in tool results, prompt results and relayed sampling, and completion references. | 0013 d15 |
+| Inbound reversal covers read, subscribe and unsubscribe, completion `ref/resource`, and `ref/prompt`. | 0013 d16 |
+| Tool arguments and `structuredContent` are never rewritten. Rewritten links carry `_meta["dev.kbi/originalUri"]`. Only known block types are touched. | 0013 d17 to d19 |
+| `read_skill` addresses servers by plain server name. | 0004 d5 |
+
+## 6. Sessions and connection lifecycle
+
+| Decision | Source |
+|---|---|
+| One MCP session per (agent, server), each with its own initialize. | 0007 d1 |
+| Session cap: 4 by default (Ring 2: 2), set in kernel.toml. The approval record may raise it. When the cap is reached, the least recently used idle session is closed; otherwise the request is queued until the connect timeout. | 0007 d5 |
+| Idle release per session (no in-flight requests, tasks or subscriptions). A server or shim exits when its last connection closes. | 0007 d6, 0001 d7 |
+| The state machine (disconnected, connecting, ready, draining) is per session. | 0007 d6 |
+| Connection loss is handled per session: that session's requests and relays fail. Reconnection with backoff happens only when that agent next needs the server. | 0007 d7 |
+| Backoff starts at 1 s and doubles to a 30 s cap. Idle timeout is 300 s. | 0001 d6 and d7 (proposals, kept) |
+| Control sessions are kernel-only, advertise no client capabilities, are used for listings and health, are available for any server, are opened when needed, are idle-released, and do not count toward the cap. | 0007 d8 as amended by 0015 d9 and 0017 d8 |
+| Listings are server-wide, and servers must not vary them by session. A `list_changed` on any session triggers one refresh. | 0007 d9 |
+| Every server is lazy and socket-activated, including the system servers. No system server is required for boot. The kernel signals `READY=1` once its own sockets are open and its state is loaded. | 0017 d7 |
+
+## 7. Capabilities
+
+| Decision | Source |
+|---|---|
+| Toward a server session, the kernel advertises `sampling` if any of the agent's connections declared it or fallback is configured and allowed. It advertises `elicitation` only if declared. It advertises `roots` only if declared and the approval has `forward_roots`. | 0007 d10, 0014 d8 |
+| The kernel identifies itself as the KBI kernel in `clientInfo` and does not disclose the agent's identity. | 0007 d10 |
+| The kernel advertises only implemented capabilities, and a test checks each one against a handler. | 0018 d1 |
+| Resources and prompts are fully implemented in Phase 1. | 0018 d2 |
+| Tasks are deferred and not advertised. | 0018 d3 |
+
+## 8. Attribution and ownership
+
+| Decision | Source |
+|---|---|
+| Invariant: every message has an owning session and, where it matters, an owning request. Anything that cannot be attributed is refused, never guessed. | 0007 |
+| Attribution order for sampling and elicitation: (1) related-task metadata (inactive until tasks exist); (2) `_meta["dev.kbi/relatedRequestId"]` naming a pending `tools/call`, `prompts/get` or `resources/read` on that session; (3) exactly one such request in flight. Otherwise the request gets an error and is audited. | 0007 d11, 0018 d3 |
+| Manifest field `mcp.correlation: echo or none`, default `none`. Native KBI servers declare `echo`. HTTP servers behind the shim count as `echo`, because the shim supplies the ID from the POST stream. | 0007 d12 |
+| Servers that cannot correlate and have sampling or elicitation enabled get one in-flight request per session, with a 60 s queue timeout. | 0007 d13 |
+| Ring 2 ignores rules 1 and 2: every Ring 2 server is treated as `none` and serialized. | 0007 d14 |
+| The echo is for correctness, not a security boundary. | 0007 d15 |
+| An agent's response is accepted only if it matches a mapping sent to that connection with that method. Otherwise it is dropped and audited, and no mapping is removed. | 0007 d16 |
+| Progress, cancellation, `resources/updated` and logging notifications are accepted only for state owned by the session they arrive on. | 0007 d17 |
+| Cancellation propagates to relayed sampling and elicitation. | 0007 d18 |
+| Subscriptions are per session, with reference counting within the session. A session with subscriptions is not idle-released. | 0007 d19 |
+| Budgets and rate limits are keyed by agent identity and server, and survive reconnects. Rounds are counted per originating request. `max_concurrent` applies per agent and server. | 0007 d20, 0018 d8 |
+| All connections from one account are the same agent and share sessions, permissions, core-fs and budgets. | 0014 d6 |
+| A relayed request goes to the connection that sent the originating request. If that connection lacks the capability, fallback sampling is used if allowed; otherwise the server gets an error. | 0014 d7 |
+| `roots/list` is answered by the originating connection, or else by the longest-lived connection that declared roots. | 0014 d9 |
+
+## 9. Sampling, elicitation and roots
+
+| Decision | Source |
+|---|---|
+| Sampling and elicitation reach only the session's agent, after profile checks: allow-list, rounds, budget, tool-use policy and content policy. | 0007 d21 |
+| Elicitation is declared per tool like sampling, is denied at Ring 2 by default, and has an `elicitation` block in the profile. | 0007 d21, 0015 d1 |
+| `roots/list` is forwarded when roots were advertised; otherwise the kernel returns an empty list. An agent's `roots/list_changed` goes only to that agent's sessions. | 0007 d22 |
+| `allowed_in_response` is enforced: when false, `tool_use` blocks in a sampling request are rejected. | 0018 d7 |
+| `heuristic_inspection` is removed until content inspection has a design. | 0018 d9 |
+| Every profile field has an enforcement test or is not shipped. | 0018 d10 |
+| Tool-use validation looks names up in the routing table and never splits on a separator. | 0018 d11 |
+| Cross-service tool use in sampling is never allowed. Scope is at most the server's own tools. | Revision 2 manifest and profile, README |
+| Profiles are written by kbi-apply from policy's typed request, checked against the approval's sampling and elicitation scope, reloaded live on notification, and Ring 2 has them disabled unless approved. | 0010 d3 and d17 |
+
+## 10. Kernel runtime
+
+| Decision | Source |
+|---|---|
+| A single router task owns all state. There is no mutex. The router handles one input at a time. | 0017 d1 |
+| Each connection has a reader and a writer task. Readers enforce `max_message_bytes` (16 MiB proposal). Malformed or oversized messages get an error, are dropped, and the connection stays open. Writers drain a bounded queue (1024 proposal). | 0017 d2 |
+| The router never does I/O. A full writer queue closes only that connection, with an audit record. | 0017 d3 |
+| Blocking work (NSS lookups, file reads, D-Bus queries) and timers run outside the router and return results as messages. | 0017 d4 |
+| Every security decision is audited to the journal in order. The audit queue is the only place the router waits. | 0017 d5 |
+| Router logic is tested deterministically. | 0017 d6 |
+| When a system server is down, the kernel degrades: without agent-gateway it uses default tiers and plain KBI instructions; without sampling, or with no sampling provider configured, fallback is unavailable; without policy or registry, install operations fail. | 0017 d9, 0019 d10, 0021 d7 |
+| On a failed connection, the kernel reads the unit state from systemd over D-Bus (read-only) and returns an error that names the cause. `kbi server reset` runs `reset-failed`. | 0017 d10 and d11 |
+| The kernel has no polkit grant and never controls units. | 0012 d13 |
+
+## 11. Protocol conformance
+
+| Decision | Source |
+|---|---|
+| Server listings are fetched across every page, capped at 100 pages and 10,000 entries (proposals). Hitting a cap is reported. | 0018 d4 |
+| Agents get a single page with no cursor. | 0018 d5 |
+| Null-ID error responses are logged, audited and dropped, and the connection stays open. The kernel sends null-ID errors for unparseable input. | 0018 d6 |
+| Server sessions record the revision the server negotiated, and the shim sends it in `MCP-Protocol-Version`. An unsupported revision closes the session, with a reason. | 0018 d14 |
+| Agent connections answer with the single supported revision, `2025-11-25`. | 0018 d15 |
+
+## 12. Identity, accounts and groups
+
+| Decision | Source |
+|---|---|
+| An agent is any Linux account root makes an agent. `kbi agent add <user>` creates the account, as `useradd` would, or adopts an existing one. No prefix or KBI grammar applies. The username only has to be valid for the system and for systemd's `User=`. | 0011 d6 and d7 |
+| IDs are allocated by the system (`login.defs` or the userdb equivalent), with no KBI range. Freed IDs may be reused. | 0011 d8 |
+| Removal reverses how the agent was added: a created account is deleted like `userdel` (home kept unless `--purge`); an adopted account loses only KBI's memberships, core-fs instance and record. | 0011 d9 |
+| An existing home directory is reused with a warning, no skeleton files and unchanged ownership. | 0011 d10 |
+| Agent records live at `/etc/kbi/agents/<user>.toml` (0600 root). A record lists servers, exec, path grants, network mode, limits and any extra groups (unrestricted), with optional shell and home overrides and a "created by KBI" flag. | 0009 d2, 0011 d9, 0016 d1 |
+| Only the root CLI writes records. It then asks kbi-apply to apply them over the admin socket. | 0009 d3 and d4 |
+| The CLI warns, but does not refuse, when a record grants a group that bypasses the kernel (`kbi-system`, `kbi-apply-units`). | 0009 d5 |
+| kbi-apply applies records at boot and on request: it creates what is missing, adds the listed memberships, and removes memberships the previous version of the record listed. It never reverts root's other changes. Differences are reported only by `kbi doctor`. | 0009 d7 and d8 |
+| The kernel reads groups itself through NSS, from the SO_PEERCRED UID. It serves any peer able to connect to `kernel.sock` (members of `kbi-agents`, and root). There is no UID range check. Root has full access. A peer with the kernel's own UID has every server, as documented, intended behaviour. | 0009 d9 and d10, 0018 d16 |
+| Account and installation changes are not exposed as MCP tools. | 0009 d11 |
+| After applying a change, kbi-apply notifies the kernel over the control socket. The kernel then re-resolves the agent, closes lost sessions, sends `list_changed`, kills exec commands if exec was revoked, and closes connections if the agent was removed. Manual changes take effect at next connect, on `kbi agent refresh`, or at `policy_cache_ttl_secs` (300). | 0009 d12 |
+| Removing a server removes it from every record before its group is deleted. | 0009 d13 |
+| Storage is userdb records in `/etc/userdb/` where nss-systemd is enabled; otherwise shadow-utils with `ReadWritePaths=/etc`. Platform install detects which applies. | 0009 d14 and d15 |
+| Platform accounts are created through `sysusers.d`: `kbi-kernel`, `kbi-system`, `kbi-agents`, `kbi-exec`, `kbi-apply-units`. | 0009 d16 |
+| The `kbi-apply-accounts` socket and group are removed. | 0009 d1 |
+
+## 12a. Server identity
+
+| Decision | Source |
+|---|---|
+| Identity and ring are independent. Identity is the account a server runs under; the ring is how tightly it is sandboxed. Installed servers declare `runtime.instancing: shared` (the default) or `per-agent`, and root approves it. | 0020 d1 |
+| Shared installed servers run as a static system account `kbi-mcp-<name>`, created by kbi-apply at install through the ADR-0009 back end: system-range UID, home = state directory, `nologin`, never in `kbi-agents`. | 0020 d2, d9 |
+| System servers run as static sysusers.d accounts: `kbi-policy`, `kbi-registry`, `kbi-sampling`, `kbi-agent-gw`. Policy keeps `SupplementaryGroups=kbi-apply-units`. | 0020 d3 |
+| Egress instances keep DynamicUser, because they are stateless. The kernel, kbi-apply and core-fs are unchanged. | 0020 d4, d5 |
+| State: `StateDirectory=kbi/servers/<name>` (Ring 2: `kbi/sandbox/<name>`), owned by the server account, mode 0700, with no `/var/lib/private`. | 0020 d7 |
+| Root may grant server accounts access with ordinary tools. KBI never reverts this, and `kbi doctor` reports it. | 0020 d8 |
+| Uninstall removes the account and keeps state unless `--purge` (`userdel` and `userdel -r`). A reinstall reassigns kept state to the new account and reports it. | 0020 d10, d11 |
+| Per-agent packages: approved with `instancing: per-agent` and `home_access: none, read-only or read-write`. Ring 2 allows `none` or `read-only`. The install review states that the server runs with the agent's file access. | 0020 d12 |
+| Per-agent units: kbi-apply renders templates `kbi-mcp-<name>@.{socket,service}`. The socket is `/run/kbi/agents/<user>/<name>.sock`. The service runs as `User=%i` with the ring sandbox, `ProtectHome=tmpfs` and the home bound per `home_access`. Network follows the approval, through the server's single `kbi-egress@<name>`. State is in `kbi/per-agent/<name>/%i`. | 0020 d13 |
+| Instances follow agent records: enabled for agents whose record lists the server, and disabled on removal. Uninstall disables every instance. | 0020 d14 |
+| A root agent's per-agent instance runs as root with the ring sandbox, because package code is a non-root threat. | 0020 d15 |
+| Per-agent servers are routed by (agent, server). Attribution and serialization rules apply. There is no session cap. | 0020 d16 |
+
+## 13. Connecting clients
+
+| Decision | Source |
+|---|---|
+| `kbi connect` relays stdio to and from `kernel.sock` without interpreting messages. Clients configure it as one stdio MCP server, and identity follows the account that launched the client. | 0014 d1 to d3 |
+| KBI does not launch agents. Ordinary Linux methods are documented, with an example headless unit in the docs only. | 0014 d4 and d5 |
+
+## 14. Agent-gateway, tiers and KBI instructions
+
+| Decision | Source |
+|---|---|
+| "System prompt" in earlier documents means KBI instructions: the per-agent `instructions` in the kernel's initialize result. | 0019 d2 |
+| Agent-gateway is read-only. It assembles each agent's profile (tier placement plus KBI instructions) deterministically from: the permitted servers (supplied by the kernel), whether the agent has exec, `tiers.yaml`, and manifest summaries. | 0009 d1, 0019 d3 and d4 |
+| The kernel requests the profile at connect and on change, delivers the instructions in `initialize`, and enforces tiers and the exec gate. Tier changes reach the client as `tools/list_changed`. Instructions stay fixed for the connection. | 0019 d5 |
+| Instructions content: what KBI is, Tier 2 namespaces with summaries, how to use the meta-tools, and that calling `list_namespace_tools` with no argument returns current namespaces. No Tier 1 schemas. | 0019 d6 and d7 |
+| A downstream server's own instructions are returned only with `read_skill` and with `list_namespace_tools` for that namespace. | 0019 d8 |
+| Untrusted text: summaries are single-line, plain, capped at 120 characters (proposal), quoted and delimited, and shown at install. Downstream instructions are capped at 8 KiB (proposal). | 0019 d9 |
+| When agent-gateway is down, the kernel reads `tiers.yaml` and builds plain instructions. | 0019 d10 |
+| `tiers.yaml` is read by agent-gateway. The kernel reads it only for the fallback. | 0019 d11 |
+| The exec gate on core-fs `write_file` and `execute_command` is compiled into the kernel. `tiers.yaml` controls placement only. `tier1_gated` may add gates but never remove the built-in one. | 0010 d18 |
+| `tiers.yaml` gains per-server `hide` lists (root's choice). KBI never hides tools by itself. | 0015 d8 |
+| The `tier1` schema is now a list of `{server, tools}`, a breaking change. | 0012 d17 |
+| `list_namespace_tools` applies the exec gate. | 0012 d18 |
+| The README and the architecture overview state the purpose. `docs/agent-integration.md` explains KBI instructions. | 0019 d12 |
+
+## 15. Listings
+
+| Decision | Source |
+|---|---|
+| Manifests do not declare schemas. `tools:` is optional, with name, description and optional `sampling` and `elicitation` flags. `arguments:` is removed. | 0015 d1 |
+| The kernel caches each server's last live listings (tools, prompts, resources and templates, all pages) in `/var/lib/kbi/kernel/listings/<server>.json`, updated on every live listing and on `list_changed`. | 0015 d2 |
+| After install, the kernel makes one control-session connection to fill the cache. Failure is logged. | 0015 d3, d9 |
+| While a server is disconnected, its cache serves summaries, Tier 1 and promoted listings, and `list_namespace_tools`. Without a cache, the kernel connects lazily, connects Tier 1 and promoted servers at agent connect, and uses the manifest description for the summary. | 0015 d4 and d5 |
+| Live tools are shown. Tools the approval does not name get no sampling or elicitation. Tools that appeared since install are reported for information only. | 0015 d6 and d7 |
+
+## 16. kbi-apply
+
+| Decision | Source |
+|---|---|
+| A root helper that is not an MCP server, has no network and is socket-activated. It is the only writer of derived outputs, including server accounts (`kbi-mcp-<name>`) and per-agent server templates. | 0002 d3, 0010 d1, 0020 d2, d13 |
+| Requests arrive only over sockets, length-prefixed and bounded, and are identified by socket plus SO_PEERCRED. Replies are synchronous. There are no staging directories. | 0008 d10 and d11 |
+| Sockets: `apply-units` (policy) and `apply-admin` (root CLI). The service declares `Sockets=` for both and dispatches by FD name. | 0009 d4, 0012 d12 |
+| Typed unit requests, with the field set shown in 0008 d1. Parsing is strict: unknown fields rejected, 64 KiB limit, no control characters. Socket units, core-fs drop-ins and egress units each have their own typed request. | 0008 d1 to d3 |
+| Ring 0 is accepted only with a Ring 0 grant in the approval record. Shipped system servers remain static units. | 0008 d1 |
+| `paths` must be absolute and normalized, bounded only by the approval or agent record. | 0008 d1 |
+| Requests are checked against the compiled-in ring floor and the approval record (or the agent record, for core-fs), and rejected in full if they exceed either, never clamped. | 0008 d4 |
+| The package digest must equal the approval's digest. | 0008 d5 |
+| Templates are compiled in. The renderer emits directives from code, with per-directive encoders (`%%`, `$$`, quoting, path re-checks). `ExecStart` is the package entry or `kbi-shim` and never has a prefix. The directive allow-list is removed. | 0008 d6 to d9 |
+| Accepted requests and output hashes are stored in `/var/lib/kbi/apply/`. Writes are atomic with `O_NOFOLLOW`, then `daemon-reload`. A root-edited generated file is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Only recorded paths are deleted. | 0008 d12 to d14 |
+| `rerender` re-applies stored requests after an upgrade. A request that now fails leaves the old unit in place and is reported. | 0008 d15 |
+| `systemd-analyze verify` runs before install, and errors block it. CI runs golden-file, round-trip and fuzz tests on the renderer. | 0008 d16 and d17 |
+| Root's drop-ins are never read, touched or reacted to. `kbi server show --effective` and `kbi doctor` display them for visibility only. | 0008 d18 and d19 |
+| The unit sets `ProtectHome=no` and includes the home base directory (from `useradd` defaults) in `ReadWritePaths=`. | 0014 d14 |
+
+## 17. Records, ownership and lifecycle
+
+| Decision | Source |
+|---|---|
+| Single-writer rule: the root CLI writes admin inputs, kbi-apply writes derived outputs, and MCP servers write only their own StateDirectory. No directory has two writers. | 0010 d1 and d2 |
+| The ownership table is in 0010 d3, with the core-fs drop-in row, 0016 d11 additions, and agent-gateway as the reader of `tiers.yaml` (0019 d11). It is kept machine-readable in `spec/`, and `kbi doctor` reports against it for information only. | 0010 d3 and d5 |
+| `/etc/kbi/servers/` is removed. Secrets are 0600 root, delivered only through LoadCredential, and the kernel cannot read them. | 0010 d4 |
+| The approval record holds the ring (optionally 0), network mode and destinations, paths, capabilities, sampling and elicitation scope, `package.version` and `package.digest`, `max_sessions`, `forward_roots`, `auth_hosts`, `instancing` and `home_access`. Private destinations are `{host, port, range}` entries. | 0002 d6, 0010 d6, 0007 d23, 0016 d5, 0020 d12, 0021 d9 |
+| Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. Install is an atomic rename to `packages/<name>/<digest>/` when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3 |
+| The registry validates manifests by reading quarantine directly by path, with no mount, and serves the read-only catalog (`search`, `get_manifest`, `list_installed`, skills). It no longer installs, updates or uninstalls. | 0010 d12, 0021 d2 |
+| The root CLI may connect directly to system-server sockets for install steps. | 0010 d13 |
+| Install flow: stage, then validate in the registry, then root approves (writing approval and config), then install the package, then policy builds requests that kbi-apply checks, renders, verifies and writes (units, generated files, profile, group, socket enable), then the kernel is notified and fills its listing cache. | 0010 d14, 0015 d3 |
+| Every new digest needs approval. The CLI shows the privilege diff: one confirmation if nothing widens, otherwise each widened item is approved. | 0010 d15 |
+| Uninstall flow: remove the server from agent records, then kbi-apply removes units, files, profile, group and packages, then the CLI archives the approval and config to `/etc/kbi/archive/<name>/<timestamp>/`, then the kernel and registry are notified. | 0010 d16 |
+| Sampling changes edit the approval record. Policy resubmits, kbi-apply writes, the kernel reloads. On notification failure the kernel keeps the old profile and doctor reports it. | 0010 d17 |
+
+## 18. Unit and sandbox rules
+
+| Decision | Source |
+|---|---|
+| Ring floors are compiled into kbi-apply. Every non-root server identity requires `ProtectSystem=strict`, `PrivateTmp=yes`, `RemoveIPC=yes`, `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`, plus `ProtectHome=yes` (shared) or `ProtectHome=tmpfs` (per-agent). Ring 2 adds: no network, empty capability set, strict syscall filter, `home_access` at most `read-only`. Ring 1 adds a syscall filter. Identity is the server's own account or the agent's account, not DynamicUser. | 0002 d5 as amended by 0008 d7 and 0020 d6; Revision 2 section 3.5 |
+| Proxied units use `RuntimeDirectory=kbi-mcp-<name>`, with the egress socket bound inside it. Egress sockets are `SocketMode=0666` inside a 0700 directory. | 0012 d1 |
+| No `BindPaths=` with DynamicUser. This now applies only to the egress units, the remaining DynamicUser units. | 0012 d2, 0020 d7 |
+| Start-limit settings go in `[Unit]`. | 0012 d3 |
+| `SystemCallErrorNumber=EPERM` everywhere. Ring 2 `TasksMax` defaults to 64. No tmpfs over `/etc` at Ring 2. Ring 2 is tested with Node and Python. | 0012 d4 to d7 |
+| Core-fs has `KBI_ROLE=agent-fs`, not `KBI_RING=0`. | 0012 d16 |
+| CI verifies units against an installed tree or with stub executables. | 0012 d20 |
+| Configuration and secrets come through LoadCredential. | Revision 2 conventions, 0010 d4 |
+| Server units are not ordered after the kernel. | Revision 2 conventions |
+
+## 19. Network
+
+| Decision | Source |
+|---|---|
+| Server network modes are `none`, `direct` and `proxied`. Direct mode is Ring 1 and above. Proxied mode uses a private namespace plus kbi-egress. | 0005 d6 |
+| kbi-egress is CONNECT-only with no TLS interception, one instance per server, and does its own DNS. It refuses the address table in 0012 d14 unless the approval (or agent record) names the destination. IPv4-mapped addresses are normalized, and the unit `IPAddressDeny` mirrors the table. | 0005 d7, 0012 d14 and d15, 0016 d3 |
+| Private destinations are approved with an address range (`{host, port, range}`). The CLI resolves the host and proposes the single address, and root may widen it. kbi-apply renders `IPAddressAllow=` for the range in a drop-in for the egress instance. The proxy requires the resolved address to fall within the range, refuses otherwise with an error, and audits it. Doctor reports drift. Public hosts are unchanged. | 0021 d9 to d12 |
+| The sampling server's network comes from `kbi sampling configure <provider> [--endpoint]`. This writes `/etc/kbi/approvals/sampling.yaml` (proxied hosts for HTTPS APIs, or direct loopback for local model servers) and the credential. Known providers are pre-filled. kbi-apply renders `kbi-egress@sampling` and the drop-in `kbi-sampling.service.d/50-kbi-network.conf`. With no provider configured there is no network. | 0021 d4 to d8 |
+| The shim runs a loopback relay and sets proxy environment variables. Clients that ignore them have no network. | 0005 d8 |
+| Direct mode has `resolver: system or none` (default `none`). `system` adds `IPAddressAllow=127.0.0.53/32`. Loopback is an ordinary range. | 0012 d8 and d9 |
+| Proxied mode is HTTPS only. A plain `http://` remote endpoint uses direct mode, and the install review flags it as unencrypted. | 0016 d9 and d10 |
+| Agent network modes are `none`, `proxied {hosts}` and `full`. Defaults are `full` for adopted accounts and `none` for created accounts. Changed with `kbi agent network`. | 0016 d1 and d2 |
+| Proxied agents use `kbi-agent-egress@<user>`, configured from the agent record. Core-fs runs a loopback relay and sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` for commands. | 0016 d3 |
+| A root agent's core-fs has no network mode. | 0016 d4 |
+| OAuth consent is a root CLI action only. `kbi server auth` performs discovery and records `auth_hosts`. The egress allow-list is `hosts` plus `auth_hosts`. | 0005 d10, 0016 d5 and d6 |
+| The shim stores rotated tokens in its StateDirectory, keyed by a hash of the seed credential. A new seed discards the stored token. | 0016 d7 and d8 |
+
+## 20. Core-fs
+
+| Decision | Source |
+|---|---|
+| One instance per agent, running as that agent's account, socket-activated, created and removed by kbi-apply. | 0003 d1, 0011 d11 |
+| Sandbox: `ProtectSystem=strict`, PrivateTmp and PrivateDevices, NoNewPrivileges, empty capability set, syscall filter. Commands run in the instance's cgroup. Limits are per agent. | 0003 d2 and d3 |
+| Home directory resolved through NSS and rendered into the drop-in. `ProtectHome=tmpfs` plus `BindPaths=<home>`. Extra paths come from the record. | 0014 d10 and d11 |
+| A root agent's instance comes from a separate template with no sandbox. | 0014 d12 |
+| Read tools for every agent. `write_file` and `execute_command` require exec, checked at listing, at calls and in `list_namespace_tools`. | 0003 d5, 0010 d18, 0012 d18 |
+| Revoking exec terminates running commands and fails pending writes. | 0009 d12 |
+
+## 21. Configuration files
+
+| Decision | Source |
+|---|---|
+| kernel.toml gains `max_sessions_per_server`, `max_sessions_per_server_ring2`, `serialized_queue_timeout_secs`, `max_wire_name`, `max_message_bytes` and the writer queue size. | 0007 d23, 0013 d8, 0017 d2 |
+| kernel.toml loses `socket_pattern`, `tool_name_max`, `tool_collision`, `[security]`, `[tasks]`, `dbus_address` and `pid_file`. | 0011 d2, 0013 d11, 0018 d12 |
+| Every file path comes from config. Unknown keys produce a warning, and `kbi doctor` reports them. | 0018 d12 and d13 |
+| apply.toml loses `[staging]`, `account_requests` and the UID range. | 0008 d10, 0009, 0011 |
+
+## 22. CLI
+
+| Decision | Source |
+|---|---|
+| Agent commands: `kbi agent add`, `remove [--purge]`, `grant`, `revoke`, `grant-exec`, `revoke-exec`, `allow-path`, `deny-path`, `network`, `refresh`. | 0009 d3 and d12, 0011 d9, 0016 d2 |
+| Server and platform commands: `kbi connect`, `kbi server reset`, `kbi server show --effective`, `kbi doctor`, `kbi update`, `kbi server auth` (with discovery). | 0014 d1, 0017 d11, 0008 d19, 0010 d5 and d15, 0016 d5 |
+| `kbi server start`, `stop` and `restart` invoke `systemctl` as root. | 0012 d13 |
+| `kbi uninstall <server> [--purge]` keeps the server's state unless `--purge` is given. `kbi sampling configure <provider> [--endpoint <url>]` writes the sampling approval. | 0020 d10, 0021 d4 |
+| Admin operations never go through `kernel.sock`. | 0009 d11, 0010 d13 |
+
+## 23. Implementation phases (approved for Revision 3)
+
+0 Groundwork. 1 Kernel core. 2 First end-to-end path. 3 Identity and permissions. 4 kbi-apply (including server accounts). 5 Per-agent core-fs. 6 Agent-gateway. 7 Policy, registry and install flow. 8 Transports and egress. 9 Per-agent packages (ADR-0020). 10 Notifications. 11 Sampling and elicitation. 12 Operations tooling. 13 Tasks (deferred). 14 Hardening. The CLI grows within each phase. Phase content is as presented in the Revision 3 plan.
+
+## 24. Open items carried forward
+
+| Item | Source |
+|---|---|
+| Enforcing sampling confirmation (the `confirmation` block). Until this is decided, the field cannot ship, under the enforcement-test rule. | 0007 open items, 0018 d10 |
+| Whether budgets persist across kernel restarts. | 0007 |
+| Whether an agent's identity is ever disclosed to a server. | 0007 |
+| Opt-in `instancing: per-session` (Accept=yes), particularly for Ring 2. | 0007 alternatives |
+| Several single-flight sessions per agent for servers that cannot correlate. | 0007 alternatives |
+| Read-only self-view meta-tools. | 0009 d11 |
+| A non-root admin role. | 0009 |
+| Transient units instead of unit files (deferred). | 0002, 0008 |
+| Separate gates for `write_file` and `execute_command`. | Package 1 open items |
+| Content inspection of sampling. | 0018 d9 |
+| Package provenance and signatures. | 0010 |
+| MCP tasks. | 0018 d3 |
+| A subscribable resource for KBI instructions. | 0019 alternatives |
+| Supporting more than one MCP revision. | 0018 d15 |
+
+## 25. Superseded or rejected: do not carry forward
+
+- One connection per server, accepting one connection at a time (0001 d2); Accept=yes as the default.
+- The manifest snapshot as the pre-connection listing (0001 d5), `arguments:` in manifests, and registry listing snapshots for the kernel.
+- Eager Ring 0 boot, boot failing when any system server fails, the `[boot]` server list, and the control sessions opened at boot.
+- `DynamicUser=yes` for installed servers and system servers, DynamicUser as a ring-floor element, and `/var/lib/private` state for servers (ADR-0020).
+- Quarantine at 0700 with a read-only mount for the registry (ADR-0021).
+- Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
+- The polkit rule and any kernel unit control (0002 d2).
+- Staging directories, the directive allow-list, and policy rendering unit text (0002 d4 and d5).
+- `kbi-apply-accounts`; agent-gateway account tools (`create_agent`, `set_agent_permissions`, `disconnect_agent`) and `user_mgmt.rs`.
+- `agent-<name>` users, a KBI agent UID range, the fixed `nologin` shell and the fixed home rule, `/var/lib/kbi/agents/`.
+- A fixed group shape, UID range checks at connect, tainting, reconciliation timers, and refusing foreign drop-ins or edited files.
+- "Ring 0 never installable".
+- `/run/kbi/servers/` as the shared directory for system and per-agent sockets, and `socket_pattern`.
+- Tool-name exclusion, the 42-character tool limit, `tool_name_max`, `tool_collision`, and percent-encoded resource URIs.
+- `/` as the default separator, and hardcoded `/` splitting in sampling code.
+- `/etc/kbi/servers/` (config, shim and egress files together), and a kernel able to read secrets.
+- Registry `install`, `uninstall` and `update` tools; the copy and delete code in `repository.rs`.
+- The `Arc<Mutex<Kernel>>` state model, and tearing down a connection on a malformed line.
+- `heuristic_inspection`, and the `_meta.kbi.confirmation_required` hint as an enforcement mechanism.
+- Core-fs network grants as `PrivateNetwork=no` plus `IPAddressAllow`, and the network denied by default for every agent.
+- `TemporaryFileSystem=/etc` at Ring 2, `BindPaths=` with DynamicUser, `StartLimitIntervalSec` in `[Service]`, kill-on-syscall-filter, `TasksMax=16`.
+- `KBI_RING=0` on core-fs, and `CAP_NET_BIND_SERVICE` in the postgres example.
+- An undocumented same-UID access path. It is now documented, not removed.
+- "System prompt" as an undefined, kernel-side or pass-through concept.
+
+---
+
+## 26. Details Revision 3 fills in without an ADR (for review)
+
+These are implementation-level details needed to write consistent units and examples. None changes an ADR decision.
+
+1. The kernel unit adds `SupplementaryGroups=kbi-kernel`, so the kernel can read sampling profiles (0640 root:kbi-kernel) while its primary group stays `kbi-system`. The kernel control socket is its own socket unit (`kbi-kernel-control.socket`), and the kernel service lists both sockets in `Sockets=`.
+2. During install step 5, the CLI passes the approved values from the approval record to policy, because approval records are 0600 root and policy cannot read them. Policy builds requests within those values.
+3. Agent-gateway reads server summaries from the installed package's manifest, which is world-readable under `/var/lib/kbi/packages/`.
+4. Core-fs path grants are rendered as `BindPaths=` and `BindReadOnlyPaths=` rather than `ReadWritePaths=` and `ReadOnlyPaths=`. Grants under directories hidden by `ProtectHome=tmpfs` are visible only through a bind.
+5. The core-fs template omits `Group=`, so the account's own primary group applies. This matters for adopted accounts.
+6. The root agent's core-fs is an instance-specific unit file, `kbi-core-fs@root.service`, rendered by kbi-apply. It takes precedence over the template for that instance.
+7. `policy_cache_ttl_secs` moves from the removed `[security]` table to a `[permissions]` table. The `[boot]`, `[per_agent]` and `[systemd]` tables are removed, because boot lists, per-agent servers and unit names are now fixed by the platform.
+8. Listing caps, the summary length and the downstream-instructions cap stay compiled-in defaults, not kernel.toml keys, since no ADR made them configurable.
+9. `kbi tier hide` and `kbi tier unhide` CLI commands for the `hide` lists, since the CLI is the writer of `tiers.yaml`.
+10. The postgres example uses `localhost`, which resolves through `/etc/hosts` with no DNS, so it needs no `resolver: system`.
+11. apply.toml gains `[accounts] backend = "userdb" | "shadow"` and `home_base`, both set by platform install.
+12. A oneshot unit, `kbi-apply-boot.service`, ordered before the kernel, implements "kbi-apply applies agent records at boot" (ADR-0009 d7). kbi-apply itself is socket-activated and would not otherwise run at boot.
+13. Following ADR-0018 d10, the `confirmation` block is removed from the manifest and profile schemas until the open item in ADR-0007 is decided, because no field may ship without an enforcement test.
+14. System-server tool sets are reduced to match the decisions:
+    - policy keeps `build_requests` (root CLI only) and `show_policy` (read-only);
+    - registry keeps `validate_package`, `search`, `get_manifest`, `list_installed`, and `forget` (root CLI only, on uninstall);
+    - agent-gateway exposes no tools beyond the profile request the kernel makes, and `group_resolve.rs` is dropped, since the kernel supplies permitted servers.
+15. In proxied mode, the core-fs drop-in also carries `Requires=` and `After=` on `kbi-agent-egress@<user>.socket`, mirroring the server units.
+16. Unit comments say "GENERATED BY kbi-apply", replacing "GENERATED BY kbi-policy, APPLIED BY kbi-apply".
+
+## 27. Inconsistencies noticed while compiling (resolved)
+
+All four were decided after review:
+
+1. **The registry cannot read quarantine as specified.** Resolved by ADR-0021 d1 to d3: quarantine is 0755, and the registry reads it directly.
+2. **The sampling server's egress allow-list has no source.** Resolved by ADR-0021 d4 to d8: a sampling approval record written by `kbi sampling configure`, rendered by kbi-apply.
+3. **Unit-level egress deny versus approved private destinations.** Resolved by ADR-0021 d9 to d12: private destinations carry an approved range, rendered as `IPAddressAllow=` and checked by the proxy.
+4. **Per-agent instancing for packages.** Resolved by ADR-0020: a root-approved instancing option, independent of rings, with static service accounts for shared servers.
