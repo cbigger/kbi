@@ -30,6 +30,8 @@ pub fn create_server_group(server_name: &str) -> Result<()> {
 }
 
 /// Delete the Unix group `kbi-server-{name}`.
+// Unused until group management moves to kbi-apply in Phase 4 (ADR-0010).
+#[allow(dead_code)]
 pub fn delete_server_group(server_name: &str) -> Result<()> {
     let group = format!("kbi-server-{server_name}");
 

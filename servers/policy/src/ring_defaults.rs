@@ -7,8 +7,6 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct RingDefaults {
     #[serde(default)]
-    pub protect_system: String,
-    #[serde(default)]
     pub memory_max: String,
     #[serde(default)]
     pub memory_high: String,
@@ -22,8 +20,6 @@ pub struct RingDefaults {
     pub syscall_deny: Vec<String>,
     #[serde(default)]
     pub default_capabilities: Vec<String>,
-    #[serde(default)]
-    pub restart_sec: Option<u32>,
 }
 
 /// Load ring defaults from the config directory.

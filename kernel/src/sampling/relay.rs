@@ -64,7 +64,7 @@ pub async fn handle_sampling_request(
 
 /// Pure pipeline — separated from `handle_sampling_request` so unit tests
 /// can drive it without constructing a `Kernel`.
-pub async fn run_pipeline<'a>(mut request: Request, ctx: &mut SamplingContext<'a>) {
+pub async fn run_pipeline<'a>(request: Request, ctx: &mut SamplingContext<'a>) {
     let original_id = request.id.clone();
     let params = request
         .params

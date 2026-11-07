@@ -424,7 +424,7 @@ mod tests {
         map.insert(Some(2), RequestId::Number(42), "gh".into(), "tools/call".into());
 
         // Find agent 1's request with original ID 42.
-        let (kid, pending) = map.find_by_original_id(1, &RequestId::Number(42)).unwrap();
+        let (_kid, pending) = map.find_by_original_id(1, &RequestId::Number(42)).unwrap();
         assert_eq!(pending.server_name, "pg");
         assert_eq!(pending.agent_id, Some(1));
 

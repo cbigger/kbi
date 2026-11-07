@@ -16,11 +16,6 @@ pub fn handle_server_logging(notif: &Notification, server_name: &str) {
         .unwrap_or("info");
 
     let data = params.get("data");
-    let message = data
-        .and_then(|d| d.as_str())
-        .or_else(|| data.map(|d| d.to_string()).as_deref().map(|_| ""))
-        .unwrap_or("");
-
     // Format the data as a string for logging.
     let data_str = match data {
         Some(d) if d.is_string() => d.as_str().unwrap_or("").to_string(),

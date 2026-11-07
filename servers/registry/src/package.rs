@@ -14,7 +14,6 @@ pub struct PackageInfo {
     pub manifest: Manifest,
     pub package_dir: PathBuf,
     pub has_skill_md: bool,
-    pub entry_path: PathBuf,
 }
 
 // ---------------------------------------------------------------------------
@@ -24,11 +23,6 @@ pub struct PackageInfo {
 /// Parse and validate a manifest from a YAML string.
 pub fn parse_manifest(yaml: &str) -> Result<Manifest> {
     Ok(kbi_manifest::parse(yaml)?)
-}
-
-/// Validate manifest field constraints.
-pub fn validate_manifest(m: &Manifest) -> Result<()> {
-    Ok(kbi_manifest::validate(m)?)
 }
 
 /// Validate a package directory structure.
@@ -50,20 +44,15 @@ pub fn validate_package_structure(package_dir: &Path) -> Result<PackageInfo> {
     let manifest = parse_manifest(&yaml)?;
 
     // Check that the runtime entry file exists (remote servers have none).
-    let entry_path = match manifest.runtime.entry.as_deref() {
-        Some(entry) => {
-            let path = package_dir.join(entry);
-            if !path.exists() {
-                bail!(
-                    "runtime entry '{}' not found in package directory '{}'",
-                    entry,
-                    package_dir.display()
-                );
-            }
-            path
+    if let Some(entry) = manifest.runtime.entry.as_deref() {
+        if !package_dir.join(entry).exists() {
+            bail!(
+                "runtime entry '{}' not found in package directory '{}'",
+                entry,
+                package_dir.display()
+            );
         }
-        None => package_dir.to_path_buf(),
-    };
+    }
 
     let has_skill_md = package_dir.join("SKILL.md").exists();
 
@@ -71,7 +60,6 @@ pub fn validate_package_structure(package_dir: &Path) -> Result<PackageInfo> {
         manifest,
         package_dir: package_dir.to_path_buf(),
         has_skill_md,
-        entry_path,
     })
 }
 

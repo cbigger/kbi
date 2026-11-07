@@ -279,7 +279,7 @@ fn handle_tools_call(request: Request, config: &ServerConfig) -> Response {
     }
 }
 
-fn handle_resources_list(id: RequestId, config: &ServerConfig) -> Response {
+fn handle_resources_list(id: RequestId, _config: &ServerConfig) -> Response {
     Response::success(id, json!({ "resources": resources::resource_definitions() }))
 }
 

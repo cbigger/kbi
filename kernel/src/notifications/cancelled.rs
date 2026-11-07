@@ -78,10 +78,8 @@ fn extract_request_id(notif: &Notification) -> Option<RequestId> {
 
     if let Some(n) = id_val.as_i64() {
         Some(RequestId::Number(n))
-    } else if let Some(s) = id_val.as_str() {
-        Some(RequestId::String(s.to_string()))
     } else {
-        None
+        id_val.as_str().map(|s| RequestId::String(s.to_string()))
     }
 }
 

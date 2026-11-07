@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::jsonrpc::types::{Message, Notification};
@@ -89,10 +89,8 @@ fn extract_progress_token(notif: &Notification) -> Option<String> {
     // MCP progress tokens can be string or integer; we use strings internally.
     if let Some(s) = token.as_str() {
         Some(s.to_string())
-    } else if let Some(n) = token.as_i64() {
-        Some(n.to_string())
     } else {
-        None
+        token.as_i64().map(|n| n.to_string())
     }
 }
 

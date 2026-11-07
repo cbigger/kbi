@@ -195,7 +195,7 @@ mod tests {
         assert!(routing_table.resolve_tool("tool_a").is_none());
         assert_eq!(
             sessions["test-server"].state,
-            crate::sessions::ServerState::Disconnected
+            crate::sessions::server_session::ServerState::Disconnected
         );
         assert_eq!(id_map.pending_count(), 1); // only other-server remains
     }

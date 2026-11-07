@@ -3,4 +3,4 @@ pub mod lifecycle;
 pub mod server_session;
 
 pub use agent_session::AgentSession;
-pub use server_session::{ServerSession, ServerState};
+pub use server_session::ServerSession;

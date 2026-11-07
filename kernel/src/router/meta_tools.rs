@@ -65,6 +65,8 @@ pub fn handle_list_namespace_tools(request: &Request, table: &RoutingTable) -> R
 ///
 /// Returns `(server_name, constructed_request)` for forwarding through the
 /// normal ID-mapping path, or an error response if the namespace is invalid.
+// Replaced by the router task in Phase 1 (ADR-0017); not worth reshaping now.
+#[allow(clippy::result_large_err)]
 pub fn build_read_skill_request(
     request: &Request,
     table: &RoutingTable,

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::jsonrpc::types::{Message, Request, Response, RpcError};
+use crate::jsonrpc::types::{Request, Response, RpcError};
 use crate::mcp::protocol;
 
 use super::namespace;

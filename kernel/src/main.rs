@@ -1,3 +1,9 @@
+// Phase 0: much of the kernel is either used by Phase 1 (resources, prompts,
+// capability structs, protocol constants) or replaced by it (the router task
+// of ADR-0017). Dead-code warnings are suppressed until that restructuring;
+// remove this attribute in Phase 1.
+#![allow(dead_code)]
+
 mod boot;
 mod config;
 mod elicitation;

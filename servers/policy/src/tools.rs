@@ -175,6 +175,9 @@ pub fn handle_set_trust_level(args: &Value, config: &ServerConfig) -> Result<Str
         "action": "set_trust_level",
         "server": server_name,
         "ring": ring,
+        "service_path": units.service_path,
+        "socket_path": units.socket_path,
+        "profile_path": profile_path,
     }));
 
     Ok(format!("Trust level for '{server_name}' set to ring {ring}"))

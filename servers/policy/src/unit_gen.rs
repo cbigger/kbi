@@ -31,7 +31,7 @@ pub fn generate(manifest: &Manifest, ring: u8, config: &ServerConfig) -> Result<
     // Load socket template.
     let socket_template_path = Path::new(&config.templates_dir).join("server.socket.template");
     let socket_template = std::fs::read_to_string(&socket_template_path)
-        .with_context(|| format!("failed to read socket template"))?;
+        .context("failed to read socket template")?;
 
     // Build the service unit content.
     let service_content = render_service(&service_template, manifest, ring, config)?;

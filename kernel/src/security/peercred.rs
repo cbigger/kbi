@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::mem::MaybeUninit;
 use std::os::unix::io::AsRawFd;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use tracing::warn;
 
 /// Credentials extracted from the peer side of a Unix socket via SO_PEERCRED.

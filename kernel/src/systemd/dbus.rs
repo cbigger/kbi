@@ -9,6 +9,13 @@ const MANAGER_IFACE: &str = "org.freedesktop.systemd1.Manager";
 const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
 const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
 
+/// One entry of the manager's ListUnits reply: (name, description, load_state,
+/// active_state, sub_state, following, unit_path, job_id, job_type, job_path).
+type ListUnitsEntry = (
+    String, String, String, String, String,
+    String, OwnedObjectPath, u32, String, OwnedObjectPath,
+);
+
 /// Summary info for a systemd unit.
 #[derive(Debug, Clone)]
 pub struct UnitInfo {
@@ -146,10 +153,8 @@ impl SystemdClient {
         // ListUnits returns a complex tuple array.
         // Each entry: (name, description, load_state, active_state, sub_state,
         //              following, unit_path, job_id, job_type, job_path)
-        let units: Vec<(
-            String, String, String, String, String,
-            String, OwnedObjectPath, u32, String, OwnedObjectPath,
-        )> = proxy.call("ListUnits", &()).await.context("failed to list units")?;
+        let units: Vec<ListUnitsEntry> =
+            proxy.call("ListUnits", &()).await.context("failed to list units")?;
 
         let kbi_units = units
             .into_iter()
