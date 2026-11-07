@@ -1,212 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
 
-// ---------------------------------------------------------------------------
-// KBI Package Manifest types (duplicated from policy server — same schema)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Manifest {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    #[serde(default)]
-    pub author: Option<String>,
-    #[serde(default)]
-    pub license: Option<String>,
-    #[serde(default)]
-    pub homepage: Option<String>,
-    #[serde(default)]
-    pub repository: Option<String>,
-
-    pub runtime: RuntimeConfig,
-    pub trust: TrustConfig,
-    #[serde(default)]
-    pub mcp: McpConfig,
-
-    #[serde(default)]
-    pub tools: Vec<ToolDecl>,
-    #[serde(default)]
-    pub sampling: Option<SamplingConfig>,
-    #[serde(default)]
-    pub resources: Vec<ResourceDecl>,
-    #[serde(default)]
-    pub prompts: Vec<PromptDecl>,
-    #[serde(default)]
-    pub config: Vec<ConfigDecl>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct RuntimeConfig {
-    #[serde(rename = "type")]
-    pub runtime_type: String,
-    pub entry: String,
-    #[serde(default)]
-    pub node_version: Option<String>,
-    #[serde(default)]
-    pub python_version: Option<String>,
-    #[serde(default)]
-    pub container_image: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct TrustConfig {
-    pub minimum_ring: u8,
-    #[serde(default)]
-    pub network: NetworkConfig,
-    #[serde(default)]
-    pub filesystem: FilesystemConfig,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-    #[serde(default)]
-    pub syscall_extras: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct NetworkConfig {
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub destinations: Vec<String>,
-    #[serde(default)]
-    pub ports: Vec<u16>,
-    #[serde(default)]
-    pub protocols: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct FilesystemConfig {
-    #[serde(default)]
-    pub state: bool,
-    #[serde(default)]
-    pub state_size_estimate: Option<String>,
-    #[serde(default)]
-    pub extra_read_paths: Vec<String>,
-    #[serde(default)]
-    pub extra_write_paths: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct McpConfig {
-    #[serde(default = "default_protocol_version")]
-    pub protocol_version: String,
-    #[serde(default)]
-    pub tools_list_changed: bool,
-    #[serde(default)]
-    pub resources_list_changed: bool,
-    #[serde(default)]
-    pub prompts_list_changed: bool,
-    #[serde(default)]
-    pub resources_subscribe: bool,
-}
-
-fn default_protocol_version() -> String {
-    "2025-11-25".into()
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ToolDecl {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub sampling: bool,
-    #[serde(default)]
-    pub arguments: serde_yaml::Value,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SamplingConfig {
-    #[serde(default)]
-    pub tools_requiring_sampling: Vec<String>,
-    #[serde(default)]
-    pub limits: SamplingLimits,
-    #[serde(default)]
-    pub confirmation: SamplingConfirmation,
-    #[serde(default)]
-    pub tool_use_in_sampling: ToolUsePolicy,
-    #[serde(default)]
-    pub content_inspection: ContentPolicy,
-    #[serde(default)]
-    pub purpose: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SamplingLimits {
-    #[serde(default = "default_max_tokens")]
-    pub max_tokens_per_call: u64,
-    #[serde(default = "default_max_rounds")]
-    pub max_rounds_per_invocation: u32,
-    #[serde(default = "default_one")]
-    pub max_concurrent_sampling: u32,
-}
-
-fn default_max_tokens() -> u64 { 2000 }
-fn default_max_rounds() -> u32 { 3 }
-fn default_one() -> u32 { 1 }
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SamplingConfirmation {
-    #[serde(default = "default_true")]
-    pub required: bool,
-    #[serde(default)]
-    pub first_only: bool,
-}
-
-fn default_true() -> bool { true }
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ToolUsePolicy {
-    #[serde(default)]
-    pub allowed: bool,
-    #[serde(default = "default_true")]
-    pub own_tools_only: bool,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct ContentPolicy {
-    #[serde(default = "default_true")]
-    pub allow_system_prompt: bool,
-    #[serde(default = "default_max_message_length")]
-    pub max_message_length: u64,
-}
-
-fn default_max_message_length() -> u64 { 10000 }
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ResourceDecl {
-    pub uri: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PromptDecl {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub arguments: Vec<serde_yaml::Value>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ConfigDecl {
-    pub key: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub required: bool,
-    #[serde(default)]
-    pub secret: bool,
-    #[serde(default)]
-    pub default: Option<String>,
-}
+// The manifest definition lives in the shared `kbi-manifest` crate.
+pub use kbi_manifest::Manifest;
 
 // ---------------------------------------------------------------------------
 // Package info (result of validation)
@@ -224,60 +21,14 @@ pub struct PackageInfo {
 // Parsing and validation
 // ---------------------------------------------------------------------------
 
-/// Parse a manifest from a YAML string.
+/// Parse and validate a manifest from a YAML string.
 pub fn parse_manifest(yaml: &str) -> Result<Manifest> {
-    let manifest: Manifest =
-        serde_yaml::from_str(yaml).context("failed to parse kbi-manifest.yaml")?;
-    validate_manifest(&manifest)?;
-    Ok(manifest)
+    Ok(kbi_manifest::parse(yaml)?)
 }
 
 /// Validate manifest field constraints.
 pub fn validate_manifest(m: &Manifest) -> Result<()> {
-    if m.name.is_empty() {
-        bail!("manifest: name is required");
-    }
-    if m.version.is_empty() {
-        bail!("manifest: version is required");
-    }
-    if m.description.is_empty() {
-        bail!("manifest: description is required");
-    }
-    if m.trust.minimum_ring > 2 {
-        bail!("manifest: minimum_ring must be 0, 1, or 2");
-    }
-
-    // Validate runtime type.
-    match m.runtime.runtime_type.as_str() {
-        "binary" | "node" | "python" | "container" => {}
-        other => bail!("manifest: unknown runtime type '{other}'"),
-    }
-
-    // Validate sampling tool references.
-    if let Some(ref sampling) = m.sampling {
-        for tool_ref in &sampling.tools_requiring_sampling {
-            let found = m.tools.iter().any(|t| t.name == *tool_ref && t.sampling);
-            if !found {
-                bail!(
-                    "manifest: sampling.tools_requiring_sampling references '{}' \
-                     which is not a tool with sampling: true",
-                    tool_ref
-                );
-            }
-        }
-    }
-
-    // Ring 2 constraints.
-    if m.trust.minimum_ring == 2 {
-        if m.trust.network.required {
-            bail!("manifest: ring 2 servers cannot request network access");
-        }
-        if !m.trust.capabilities.is_empty() {
-            bail!("manifest: ring 2 servers cannot request capabilities");
-        }
-    }
-
-    Ok(())
+    Ok(kbi_manifest::validate(m)?)
 }
 
 /// Validate a package directory structure.
@@ -298,15 +49,21 @@ pub fn validate_package_structure(package_dir: &Path) -> Result<PackageInfo> {
 
     let manifest = parse_manifest(&yaml)?;
 
-    // Check that the runtime entry file exists.
-    let entry_path = package_dir.join(&manifest.runtime.entry);
-    if !entry_path.exists() {
-        bail!(
-            "runtime entry '{}' not found in package directory '{}'",
-            manifest.runtime.entry,
-            package_dir.display()
-        );
-    }
+    // Check that the runtime entry file exists (remote servers have none).
+    let entry_path = match manifest.runtime.entry.as_deref() {
+        Some(entry) => {
+            let path = package_dir.join(entry);
+            if !path.exists() {
+                bail!(
+                    "runtime entry '{}' not found in package directory '{}'",
+                    entry,
+                    package_dir.display()
+                );
+            }
+            path
+        }
+        None => package_dir.to_path_buf(),
+    };
 
     let has_skill_md = package_dir.join("SKILL.md").exists();
 
@@ -333,29 +90,28 @@ license: MIT
 runtime:
   type: binary
   entry: bin/mcp-postgres
+  transport: socket
 
 trust:
   minimum_ring: 1
   network:
-    required: true
+    mode: direct
     destinations:
-      - "10.0.0.0/8"
+      - "127.0.0.1/32"
     ports: [5432]
     protocols: [tcp]
   filesystem:
     state: true
     state_size_estimate: 50M
-  capabilities:
-    - CAP_NET_BIND_SERVICE
 
 mcp:
   protocol_version: "2025-11-25"
+  correlation: echo
   tools_list_changed: true
 
 tools:
   - name: query
     description: "Execute a read-only SQL query."
-    sampling: false
   - name: analyze
     description: "Analyze results using LLM."
     sampling: true
@@ -366,8 +122,6 @@ sampling:
   limits:
     max_tokens_per_call: 2000
     max_rounds_per_invocation: 3
-  confirmation:
-    required: true
   purpose: "Sampling used for analysis."
 
 resources:
@@ -389,18 +143,21 @@ description: "Count words, lines, and characters."
 runtime:
   type: node
   entry: index.js
+  transport: stdio
 
 trust:
   minimum_ring: 2
   network:
-    required: false
+    mode: none
   filesystem:
     state: false
 
 tools:
   - name: count
     description: "Count words."
-    sampling: false
+
+resources:
+  - uri: "skill://word-counter/SKILL.md"
 "#;
 
     #[test]
@@ -409,7 +166,7 @@ tools:
         assert_eq!(m.name, "postgres");
         assert_eq!(m.version, "2.1.0");
         assert_eq!(m.trust.minimum_ring, 1);
-        assert!(m.trust.network.required);
+        assert_eq!(m.trust.network.mode, kbi_manifest::NetworkMode::Direct);
         assert_eq!(m.tools.len(), 2);
         assert!(m.tools[1].sampling);
         assert!(m.sampling.is_some());
@@ -422,7 +179,7 @@ tools:
         let m = parse_manifest(MINIMAL_MANIFEST).unwrap();
         assert_eq!(m.name, "word-counter");
         assert_eq!(m.trust.minimum_ring, 2);
-        assert!(!m.trust.network.required);
+        assert_eq!(m.trust.network.mode, kbi_manifest::NetworkMode::None);
         assert!(m.sampling.is_none());
     }
 
@@ -435,10 +192,14 @@ description: "Bad server."
 runtime:
   type: binary
   entry: bin/bad
+  transport: socket
 trust:
   minimum_ring: 2
   network:
-    required: true
+    mode: direct
+    destinations: ["10.0.0.0/8"]
+resources:
+  - uri: "skill://bad/SKILL.md"
 "#;
         assert!(parse_manifest(yaml).is_err());
     }
@@ -452,11 +213,14 @@ description: "Bad server."
 runtime:
   type: unknown
   entry: bin/bad
+  transport: socket
 trust:
   minimum_ring: 1
+  network:
+    mode: none
 "#;
         let err = parse_manifest(yaml).unwrap_err();
-        assert!(err.to_string().contains("unknown runtime type"));
+        assert!(err.to_string().contains("unknown variant"), "{err}");
     }
 
     #[test]

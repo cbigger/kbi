@@ -342,6 +342,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbi-manifest"
+version = "0.1.0"
+dependencies = [
+ "kbi-names",
+ "serde",
+ "serde_yaml",
+ "thiserror",
+]
+
+[[package]]
 name = "kbi-names"
 version = "0.1.0"
 dependencies = [
@@ -354,6 +364,8 @@ name = "kbi-policy"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kbi-manifest",
+ "kbi-names",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -368,6 +380,8 @@ name = "kbi-registry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "kbi-manifest",
+ "kbi-names",
  "serde",
  "serde_json",
  "serde_yaml",

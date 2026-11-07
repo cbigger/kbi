@@ -25,34 +25,6 @@ pub fn generate_stub(manifest: &Manifest) -> String {
             if let Some(ref desc) = tool.description {
                 writeln!(out, "{desc}").unwrap();
             }
-
-            // Render arguments if present.
-            if let serde_yaml::Value::Mapping(ref args) = tool.arguments {
-                if !args.is_empty() {
-                    writeln!(out).unwrap();
-                    writeln!(out, "**Arguments:**").unwrap();
-                    for (key, val) in args {
-                        let arg_name = match key {
-                            serde_yaml::Value::String(s) => s.clone(),
-                            _ => format!("{key:?}"),
-                        };
-                        let arg_type = val
-                            .get("type")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("string");
-                        let arg_desc = val
-                            .get("description")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let required = val
-                            .get("required")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        let req_label = if required { ", required" } else { "" };
-                        writeln!(out, "- `{arg_name}` ({arg_type}{req_label}): {arg_desc}").unwrap();
-                    }
-                }
-            }
         }
     }
 
@@ -105,12 +77,16 @@ description: "Count words, lines, and characters."
 runtime:
   type: node
   entry: index.js
+  transport: stdio
 trust:
   minimum_ring: 2
+  network:
+    mode: none
 tools:
   - name: count
     description: "Count words in text."
-    sampling: false
+resources:
+  - uri: "skill://word-counter/SKILL.md"
 "#,
         )
         .unwrap()
@@ -125,26 +101,17 @@ description: "PostgreSQL database query and analysis."
 runtime:
   type: binary
   entry: bin/mcp-postgres
+  transport: socket
 trust:
   minimum_ring: 1
   network:
-    required: true
-    destinations: ["10.0.0.0/8"]
+    mode: direct
+    destinations: ["127.0.0.1/32"]
     ports: [5432]
     protocols: [tcp]
 tools:
   - name: query
     description: "Execute a read-only SQL query."
-    sampling: false
-    arguments:
-      sql:
-        type: string
-        description: "SQL SELECT statement."
-        required: true
-      limit:
-        type: integer
-        description: "Max rows."
-        required: false
   - name: analyze
     description: "Analyze results using LLM."
     sampling: true
@@ -177,8 +144,6 @@ resources:
         assert!(stub.contains("# postgres"));
         assert!(stub.contains("### query"));
         assert!(stub.contains("### analyze"));
-        assert!(stub.contains("`sql` (string, required)"));
-        assert!(stub.contains("`limit` (integer)"));
         assert!(stub.contains("## Resources"));
         assert!(stub.contains("Postgres Guide"));
     }

@@ -50,9 +50,18 @@ pub fn install_package(source: &str, registry_dir: &str) -> Result<PackageInfo> 
     package::validate_package_structure(&dest)
 }
 
+/// Path of an installed package. The name is validated first, so it can
+/// never step outside the packages directory.
+fn package_path(name: &str, registry_dir: &str) -> Result<PathBuf> {
+    if let Err(e) = kbi_names::validate_server_name(name) {
+        bail!("invalid server name {name:?}: {e}");
+    }
+    Ok(Path::new(registry_dir).join("packages").join(name))
+}
+
 /// Remove an installed package from the registry.
 pub fn remove_package(name: &str, registry_dir: &str) -> Result<()> {
-    let dest = Path::new(registry_dir).join("packages").join(name);
+    let dest = package_path(name, registry_dir)?;
 
     if !dest.exists() {
         bail!("package '{}' is not installed", name);
@@ -104,7 +113,7 @@ pub fn list_packages(registry_dir: &str) -> Result<Vec<PackageInfo>> {
 
 /// Get a specific installed package by name.
 pub fn get_package(name: &str, registry_dir: &str) -> Result<PackageInfo> {
-    let dest = Path::new(registry_dir).join("packages").join(name);
+    let dest = package_path(name, registry_dir)?;
 
     if !dest.exists() {
         bail!("package '{}' is not installed", name);
@@ -144,18 +153,35 @@ description: "A test server."
 runtime:
   type: binary
   entry: bin/server
+  transport: socket
 trust:
   minimum_ring: 1
+  network:
+    mode: none
 tools:
   - name: hello
     description: "Say hello."
-    sampling: false
+resources:
+  - uri: "skill://test-server/SKILL.md"
 "#;
 
     fn create_test_package(dir: &Path) {
         fs::write(dir.join("kbi-manifest.yaml"), MANIFEST).unwrap();
         fs::create_dir_all(dir.join("bin")).unwrap();
         fs::write(dir.join("bin/server"), "#!/bin/sh\necho hello").unwrap();
+    }
+
+    #[test]
+    fn names_cannot_escape_the_packages_directory() {
+        let registry = tempfile::tempdir().unwrap();
+        let outside = registry.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let dir = registry.path().to_str().unwrap();
+        for bad in ["../outside", "/etc", "a/../../x", "", "..", "Policy"] {
+            assert!(remove_package(bad, dir).is_err(), "{bad}");
+            assert!(get_package(bad, dir).is_err(), "{bad}");
+        }
+        assert!(outside.exists());
     }
 
     #[test]

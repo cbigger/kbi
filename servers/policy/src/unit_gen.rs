@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use tracing::info;
 
 use crate::manifest::Manifest;
+use kbi_manifest::NetworkMode;
 use crate::ring_defaults;
 use crate::ServerConfig;
 
@@ -73,7 +74,8 @@ fn render_service(
     // Load ring defaults for variable resolution.
     let defaults = ring_defaults::load(ring, &config.ring_defaults_dir)?;
 
-    let exec_start = format!("/var/lib/kbi/servers/{name}/{}", manifest.runtime.entry);
+    let entry = manifest.runtime.entry.as_deref().unwrap_or_default();
+    let exec_start = format!("/var/lib/kbi/servers/{name}/{entry}");
     let state_dir = if ring == 2 {
         format!("kbi/sandbox/{name}")
     } else {
@@ -97,7 +99,7 @@ fn render_service(
     // Network config (ring 1 only — ring 2 always PrivateNetwork=yes).
     let network_config = if ring == 2 {
         "PrivateNetwork=yes".to_string()
-    } else if manifest.trust.network.required {
+    } else if manifest.trust.network.mode == NetworkMode::Direct {
         let mut lines = vec!["PrivateNetwork=no".to_string()];
         lines.push("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX".to_string());
         if !manifest.trust.network.destinations.is_empty() {
@@ -256,15 +258,18 @@ description: "PostgreSQL MCP server."
 runtime:
   type: binary
   entry: bin/mcp-postgres
+  transport: socket
 trust:
   minimum_ring: 1
   network:
-    required: true
+    mode: direct
     destinations: ["10.0.0.0/8"]
   filesystem:
     state: true
   capabilities:
     - CAP_NET_BIND_SERVICE
+resources:
+  - uri: "skill://postgres/SKILL.md"
 "#;
         let m = manifest::parse(yaml).unwrap();
         let result = generate(&m, 1, &config).unwrap();
@@ -292,12 +297,15 @@ description: "Untrusted bot."
 runtime:
   type: node
   entry: index.js
+  transport: stdio
 trust:
   minimum_ring: 2
   network:
-    required: false
+    mode: none
   filesystem:
     state: false
+resources:
+  - uri: "skill://sketchybot/SKILL.md"
 "#;
         let m = manifest::parse(yaml).unwrap();
         let result = generate(&m, 2, &config).unwrap();

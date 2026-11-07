@@ -291,7 +291,7 @@ pub fn handle_validate_package(args: &Value) -> Result<String> {
         "Package '{}' v{} is valid.\n",
         info.manifest.name, info.manifest.version
     );
-    out.push_str(&format!("  Runtime: {} ({})\n", info.manifest.runtime.runtime_type, info.manifest.runtime.entry));
+    out.push_str(&format!("  Runtime: {} ({})\n", info.manifest.runtime.runtime_type, info.manifest.runtime.entry.as_deref().unwrap_or("none")));
     out.push_str(&format!("  Minimum ring: {}\n", info.manifest.trust.minimum_ring));
     out.push_str(&format!("  Tools: {}\n", info.manifest.tools.len()));
     out.push_str(&format!("  SKILL.md: {}\n",
@@ -334,12 +334,16 @@ description: "A test server for testing."
 runtime:
   type: binary
   entry: bin/server
+  transport: socket
 trust:
   minimum_ring: 1
+  network:
+    mode: none
 tools:
   - name: hello
     description: "Say hello."
-    sampling: false
+resources:
+  - uri: "skill://test-server/SKILL.md"
 "#;
 
     fn setup() -> (tempfile::TempDir, tempfile::TempDir, ServerConfig) {

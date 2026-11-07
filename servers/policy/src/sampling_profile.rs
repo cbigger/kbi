@@ -36,10 +36,20 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
             "server": name,
             "ring": ring,
             "sampling_enabled": false,
+            "elicitation_enabled": false,
             "_note": "Sampling denied by ring 2 default policy. Admin override required.",
             "_override_command": format!("kbi sampling enable {name} --i-understand-the-risks"),
         });
     }
+
+    // Elicitation is declared per tool like sampling (ADR-0007 d21).
+    let mut tools_with_elicitation = serde_json::Map::new();
+    for tool in manifest.tools.iter().filter(|t| t.elicitation) {
+        tools_with_elicitation.insert(tool.name.clone(), json!({
+            "purpose": tool.description.as_deref().unwrap_or(""),
+        }));
+    }
+    let elicitation_enabled = !tools_with_elicitation.is_empty();
 
     // Check if any tools require sampling.
     let has_sampling = manifest.tools.iter().any(|t| t.sampling);
@@ -49,6 +59,8 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
             "server": name,
             "ring": ring,
             "sampling_enabled": false,
+            "elicitation_enabled": elicitation_enabled,
+            "tools_with_elicitation": tools_with_elicitation,
         });
     }
 
@@ -72,7 +84,6 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
     }
 
     let limits = sampling.map(|s| &s.limits);
-    let confirmation = sampling.map(|s| &s.confirmation);
     let tool_use = sampling.map(|s| &s.tool_use_in_sampling);
     let content = sampling.map(|s| &s.content_inspection);
 
@@ -91,11 +102,6 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
             "session_token_budget": null,
         },
 
-        "confirmation": {
-            "required": confirmation.map(|c| c.required).unwrap_or(true),
-            "first_only": confirmation.map(|c| c.first_only).unwrap_or(false),
-        },
-
         "tool_use_policy": {
             "allowed_in_response": tool_use.map(|t| t.allowed).unwrap_or(false),
             "scope": if tool_use.map(|t| t.own_tools_only).unwrap_or(true) { "own_only" } else { "any" },
@@ -105,8 +111,10 @@ fn build_profile(manifest: &Manifest, ring: u8) -> serde_json::Value {
         "content_policy": {
             "system_prompt_allowed": content.map(|c| c.allow_system_prompt).unwrap_or(true),
             "max_message_chars": content.map(|c| c.max_message_length).unwrap_or(10000),
-            "heuristic_inspection": ring >= 2,
         },
+
+        "elicitation_enabled": elicitation_enabled,
+        "tools_with_elicitation": tools_with_elicitation,
     })
 }
 
@@ -121,11 +129,12 @@ mod tests {
 name: bot
 version: 1.0.0
 description: "Bot."
-runtime: { type: binary, entry: bin/bot }
-trust: { minimum_ring: 2, network: { required: false } }
+runtime: { type: binary, entry: bin/bot, transport: socket }
+trust: { minimum_ring: 2, network: { mode: none } }
 tools:
   - name: run
-    sampling: false
+resources:
+  - uri: "skill://bot/SKILL.md"
 "#;
         let m = manifest::parse(yaml).unwrap();
         let profile = build_profile(&m, 2);
@@ -139,11 +148,12 @@ tools:
 name: simple
 version: 1.0.0
 description: "Simple."
-runtime: { type: binary, entry: bin/s }
-trust: { minimum_ring: 1 }
+runtime: { type: binary, entry: bin/s, transport: socket }
+trust: { minimum_ring: 1, network: { mode: none } }
 tools:
   - name: run
-    sampling: false
+resources:
+  - uri: "skill://simple/SKILL.md"
 "#;
         let m = manifest::parse(yaml).unwrap();
         let profile = build_profile(&m, 1);
@@ -156,11 +166,10 @@ tools:
 name: postgres
 version: 2.1.0
 description: "Postgres."
-runtime: { type: binary, entry: bin/pg }
-trust: { minimum_ring: 1, network: { required: true } }
+runtime: { type: binary, entry: bin/pg, transport: socket }
+trust: { minimum_ring: 1, network: { mode: direct, destinations: ["127.0.0.1/32"] } }
 tools:
   - name: query
-    sampling: false
   - name: analyze
     description: "Analyze data."
     sampling: true
@@ -169,16 +178,18 @@ sampling:
   limits:
     max_tokens_per_call: 2000
     max_rounds_per_invocation: 3
-  confirmation:
-    required: true
-    first_only: false
+resources:
+  - uri: "skill://postgres/SKILL.md"
 "#;
         let m = manifest::parse(yaml).unwrap();
         let profile = build_profile(&m, 1);
         assert_eq!(profile["sampling_enabled"], true);
         assert!(profile["tools_with_sampling"]["analyze"].is_object());
         assert_eq!(profile["tools_without_sampling"][0], "query");
-        assert_eq!(profile["confirmation"]["required"], true);
         assert_eq!(profile["tool_use_policy"]["cross_service"], "never");
+        // Not enforceable or not designed: not shipped (ADR-0018 d9, d10).
+        assert!(profile.get("confirmation").is_none());
+        assert!(profile["content_policy"].get("heuristic_inspection").is_none());
+        assert_eq!(profile["elicitation_enabled"], false);
     }
 }

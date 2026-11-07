@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/kbi-names",
+    "crates/kbi-manifest",
     "kernel",
     "servers/policy",
     "servers/registry",
@@ -31,3 +32,4 @@ serde_yaml = "0.9"
 tempfile = "3"
 sha2 = "0.10"
 kbi-names = { path = "crates/kbi-names" }
+kbi-manifest = { path = "crates/kbi-manifest" }

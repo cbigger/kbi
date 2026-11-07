@@ -1,0 +1,13 @@
+[package]
+name = "kbi-manifest"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The KBI package manifest (kbi-manifest.yaml): one definition, parsing and validation"
+
+[dependencies]
+serde = { workspace = true }
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+kbi-names = { workspace = true }
