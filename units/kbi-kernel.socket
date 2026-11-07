@@ -8,6 +8,7 @@ SocketMode=0660
 SocketGroup=kbi-agents
 Accept=no
 FileDescriptorName=agents
+Service=kbi-kernel.service
 
 [Install]
 WantedBy=kbi.target

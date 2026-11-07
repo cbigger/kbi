@@ -1,24 +1,38 @@
 [Unit]
-Description=KBI Sampling Server — LLM Access Broker
-After=kbi-kernel.service
+Description=KBI Sampling Server: fallback LLM access and token ledger
 BindsTo=kbi-sampling.socket
 
 [Service]
 Type=simple
 ExecStart=/usr/lib/kbi/servers/kbi-sampling
-
-StandardInput=socket
-StandardOutput=socket
+StandardInput=null
+StandardOutput=journal
 StandardError=journal
 
-DynamicUser=yes
+# Static service account from sysusers.d (ADR-0020 d3).
+User=kbi-sampling
+Group=kbi-sampling
 StateDirectory=kbi/sampling
+StateDirectoryMode=0700
+# No network by default. kbi sampling configure renders a network drop-in
+# from the sampling approval record (ADR-0021 d4 to d8).
 
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+RemoveIPC=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
 
 Environment=KBI_RING=0
 Environment=KBI_SERVER_NAME=sampling

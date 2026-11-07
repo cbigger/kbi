@@ -1,0 +1,54 @@
+[Unit]
+Description=KBI core-fs: agent %i
+BindsTo=kbi-core-fs@%i.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/kbi/servers/kbi-core-fs
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+# Runs as the agent's own account and primary group. Commands stay in this cgroup.
+User=%i
+KillMode=control-group
+
+# Filesystem: the account's home is bound in by the per-agent drop-in; all else read-only.
+ProtectSystem=strict
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivateDevices=yes
+RemoveIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# Network mode "none" unless the per-agent drop-in sets another mode (ADR-0016).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
+SystemCallErrorNumber=EPERM
+
+# Default limits; the agent record may override.
+MemoryMax=2G
+MemoryHigh=1536M
+CPUQuota=100%
+TasksMax=256
+
+Environment=KBI_ROLE=agent-fs
+Environment=KBI_SERVER_NAME=core-fs
+Environment=KBI_AGENT=%i
+
+Restart=on-failure
+RestartSec=1

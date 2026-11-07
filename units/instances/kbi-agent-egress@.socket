@@ -1,0 +1,14 @@
+[Unit]
+Description=KBI egress proxy socket: agent %i
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/egress/agents/%i.sock
+# The parent directory is 0700 root: the socket is reachable only through the
+# bind mount in the owning unit (ADR-0012 d1).
+SocketMode=0666
+Accept=no
+FileDescriptorName=egress
+
+[Install]
+WantedBy=kbi.target

@@ -422,10 +422,13 @@ Type=notify
 NotifyAccess=main
 ExecStart=/usr/lib/kbi/kbi-kernel
 Sockets=kbi-kernel.socket kbi-kernel-control.socket
-StateDirectory=kbi/kernel                 # listing caches (ADR-0015 d2)
+# listing caches (ADR-0015 d2)
+StateDirectory=kbi/kernel
 User=kbi-kernel
-Group=kbi-system                          # connects to server sockets
-SupplementaryGroups=kbi-kernel            # reads sampling profiles (0640 root:kbi-kernel)
+# connects to server sockets
+Group=kbi-system
+# reads sampling profiles (0640 root:kbi-kernel)
+SupplementaryGroups=kbi-kernel
 
 # The kernel never controls units. It reads unit state over D-Bus without privilege
 # to report failures (ADR-0012 d13, ADR-0017 d10).
@@ -494,7 +497,8 @@ StandardError=journal
 User=kbi-policy
 Group=kbi-policy
 StateDirectory=kbi/policy
-SupplementaryGroups=kbi-apply-units     # may submit requests on the units socket
+# may submit requests on the units socket
+SupplementaryGroups=kbi-apply-units
 
 ProtectSystem=strict
 ProtectHome=yes
@@ -820,8 +824,10 @@ PartOf=kbi.target
 
 [Socket]
 ListenStream=/run/kbi/egress/servers/%i.sock
-SocketMode=0666                           # parent directory is 0700 root; reachable only
-Accept=no                                 #   through the bind mount in the owning unit
+# The parent directory is 0700 root: the socket is reachable only through
+# the bind mount in the owning unit.
+SocketMode=0666
+Accept=no
 FileDescriptorName=egress
 
 [Install]
@@ -998,7 +1004,8 @@ StandardError=journal
 
 User=kbi-mcp-github
 Group=kbi-mcp-github
-StateDirectory=kbi/servers/github        # rotated tokens (ADR-0016 d7)
+# rotated tokens (ADR-0016 d7)
+StateDirectory=kbi/servers/github
 StateDirectoryMode=0700
 RuntimeDirectory=kbi-mcp-github
 
@@ -1220,7 +1227,8 @@ RestartSec=3
 [Service]
 WorkingDirectory=/home/alice
 Environment=HOME=/home/alice
-BindPaths=/home/alice                    # home_access read-write; read-only uses BindReadOnlyPaths=
+# home_access read-write; read-only uses BindReadOnlyPaths=
+BindPaths=/home/alice
 ```
 
 Notes on per-agent instances:

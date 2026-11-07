@@ -1,11 +1,12 @@
 [Unit]
-Description=KBI Agent Gateway Socket
+Description=KBI Agent Gateway: tier placement and KBI instructions (socket)
 PartOf=kbi.target
 
 [Socket]
-ListenStream=/run/kbi/servers/agent-gw.sock
+ListenStream=/run/kbi/system/agent-gw.sock
 SocketMode=0660
 SocketGroup=kbi-system
+Accept=no
 FileDescriptorName=mcp
 
 [Install]

@@ -1,0 +1,15 @@
+# One-way notifications from kbi-apply (ADR-0009 d12). The kernel accepts only uid 0 peers.
+[Unit]
+Description=KBI Kernel Control Socket
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/kernel-control.sock
+SocketUser=kbi-kernel
+SocketMode=0600
+Accept=no
+FileDescriptorName=control
+Service=kbi-kernel.service
+
+[Install]
+WantedBy=kbi.target

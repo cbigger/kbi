@@ -1,11 +1,12 @@
 [Unit]
-Description=KBI Registry Server Socket
+Description=KBI Registry Server: package validation and catalog (socket)
 PartOf=kbi.target
 
 [Socket]
-ListenStream=/run/kbi/servers/registry.sock
+ListenStream=/run/kbi/system/registry.sock
 SocketMode=0660
 SocketGroup=kbi-system
+Accept=no
 FileDescriptorName=mcp
 
 [Install]

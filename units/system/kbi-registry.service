@@ -1,25 +1,36 @@
 [Unit]
-Description=KBI Registry Server — Package Management
-After=kbi-kernel.service
+Description=KBI Registry Server: package validation and catalog
 BindsTo=kbi-registry.socket
 
 [Service]
 Type=simple
 ExecStart=/usr/lib/kbi/servers/kbi-registry
-
-StandardInput=socket
-StandardOutput=socket
+StandardInput=null
+StandardOutput=journal
 StandardError=journal
 
-DynamicUser=yes
+# Static service account from sysusers.d (ADR-0020 d3).
+User=kbi-registry
+Group=kbi-registry
 StateDirectory=kbi/registry
+StateDirectoryMode=0700
 
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+RemoveIPC=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=yes
-ReadWritePaths=/var/lib/kbi/registry
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
 
 Environment=KBI_RING=0
 Environment=KBI_SERVER_NAME=registry

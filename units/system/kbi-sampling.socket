@@ -1,11 +1,12 @@
 [Unit]
-Description=KBI Sampling Server Socket
+Description=KBI Sampling Server: fallback LLM access and token ledger (socket)
 PartOf=kbi.target
 
 [Socket]
-ListenStream=/run/kbi/servers/sampling.sock
+ListenStream=/run/kbi/system/sampling.sock
 SocketMode=0660
 SocketGroup=kbi-system
+Accept=no
 FileDescriptorName=mcp
 
 [Install]

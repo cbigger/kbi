@@ -1,32 +1,38 @@
 [Unit]
-Description=KBI Policy Server — Security Profile Generator
-After=kbi-kernel.service
+Description=KBI Policy Server: typed requests for kbi-apply
 BindsTo=kbi-policy.socket
 
 [Service]
 Type=simple
 ExecStart=/usr/lib/kbi/servers/kbi-policy
-
-# Stdio transport over socket
-StandardInput=socket
-StandardOutput=socket
+StandardInput=null
+StandardOutput=journal
 StandardError=journal
 
-# Dynamic service user
-DynamicUser=yes
+# Static service account from sysusers.d (ADR-0020 d3).
+User=kbi-policy
+Group=kbi-policy
 StateDirectory=kbi/policy
+StateDirectoryMode=0700
+# Membership in kbi-apply-units lets policy submit requests on the units socket.
+SupplementaryGroups=kbi-apply-units
 
-# Ring 0 — needs elevated access for unit file and group management
-ProtectSystem=no
-ReadWritePaths=/etc/systemd/system /run/kbi
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID
-AmbientCapabilities=CAP_SETGID
-
-# Still restrict what we can
+ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-NoNewPrivileges=no
+RemoveIPC=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
 
 Environment=KBI_RING=0
 Environment=KBI_SERVER_NAME=policy

@@ -1,11 +1,13 @@
 [Unit]
-Description=KBI Core Filesystem Server Socket
+Description=KBI core-fs socket: agent %i
 PartOf=kbi.target
 
 [Socket]
-ListenStream=/run/kbi/servers/core-fs.sock
+ListenStream=/run/kbi/agents/%i/core-fs.sock
 SocketMode=0660
 SocketGroup=kbi-system
+DirectoryMode=0755
+Accept=no
 FileDescriptorName=mcp
 
 [Install]

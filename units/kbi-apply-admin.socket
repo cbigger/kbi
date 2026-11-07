@@ -1,0 +1,13 @@
+[Unit]
+Description=KBI Apply Helper: requests from the root CLI
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/apply-admin.sock
+SocketMode=0600
+Accept=no
+FileDescriptorName=admin
+Service=kbi-apply.service
+
+[Install]
+WantedBy=kbi.target

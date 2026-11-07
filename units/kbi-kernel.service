@@ -1,32 +1,41 @@
 [Unit]
-Description=KBI Kernel — MCP Message Router
-Documentation=https://github.com/kbi/kbi
+Description=KBI Kernel: MCP Message Router
+# System servers are optional: ordered after their sockets but never required (ADR-0017 d7).
+Wants=kbi-policy.socket kbi-registry.socket kbi-sampling.socket kbi-agent-gw.socket
 After=kbi-policy.socket kbi-registry.socket kbi-sampling.socket kbi-agent-gw.socket
-Requires=kbi-policy.socket kbi-registry.socket kbi-sampling.socket kbi-agent-gw.socket
 PartOf=kbi.target
 
 [Service]
 Type=notify
+NotifyAccess=main
 ExecStart=/usr/lib/kbi/kbi-kernel
-ConfigurationDirectory=kbi
-RuntimeDirectory=kbi kbi/servers
-StateDirectory=kbi
+Sockets=kbi-kernel.socket kbi-kernel-control.socket
+# Listing caches (ADR-0015 d2).
+StateDirectory=kbi/kernel
 User=kbi-kernel
+# kbi-system: connects to server sockets. kbi-kernel: reads sampling profiles.
 Group=kbi-system
+SupplementaryGroups=kbi-kernel
 
-# Kernel needs access to all server sockets
-SupplementaryGroups=kbi-system
-
-# Kernel needs D-Bus for systemd control
-BusPolicy=*
-
-# Moderate sandboxing — kernel needs socket and dbus access
+# The kernel never controls units. It reads unit state over D-Bus without
+# privilege to report failures (ADR-0012 d13, ADR-0017 d10).
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 NoNewPrivileges=yes
-RestrictSUIDs=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 Restart=on-failure
 RestartSec=2

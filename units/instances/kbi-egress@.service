@@ -1,0 +1,43 @@
+[Unit]
+Description=KBI egress proxy: server %i
+BindsTo=kbi-egress@%i.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/kbi/kbi-egress --server %i
+LoadCredential=egress.toml:/etc/kbi/generated/servers/%i/egress.toml
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+# Stateless: the one remaining DynamicUser unit type (ADR-0020 d4).
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service @network-io
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
+SystemCallErrorNumber=EPERM
+
+# Defence in depth behind the proxy's own checks (ADR-0012 d14, d15).
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+IPAddressDeny=192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24
+IPAddressDeny=203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::1/128 fe80::/10 fc00::/7 ff00::/8 2001:db8::/32
+IPAddressDeny=64:ff9b::/96 64:ff9b:1::/48 ::ffff:0:0/96
+# The systemd-resolved stub, for the proxy's own name resolution.
+IPAddressAllow=127.0.0.53/32
+# kbi-apply adds IPAddressAllow= lines in a drop-in for approved private
+# destination ranges ({host, port, range}; ADR-0021 d10).
+
+MemoryMax=128M
+TasksMax=64
+
+Restart=on-failure
+RestartSec=2

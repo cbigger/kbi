@@ -1,0 +1,14 @@
+[Unit]
+Description=KBI Apply Helper: requests from policy
+PartOf=kbi.target
+
+[Socket]
+ListenStream=/run/kbi/apply-units.sock
+SocketMode=0660
+SocketGroup=kbi-apply-units
+Accept=no
+FileDescriptorName=units
+Service=kbi-apply.service
+
+[Install]
+WantedBy=kbi.target
