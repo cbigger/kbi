@@ -2572,6 +2572,8 @@ Breaking changes for anything built against Revision 2 or the current tree:
 
 Each item is to be confirmed on the target systemd version (250 or later) or with target clients before or during the phase that depends on it.
 
+So far the systemd items have been checked only on Debian 13 with systemd 257 (ADR-0022). Runs on Fedora, and on a host with systemd-resolved, are still to do; see `scripts/spikes/README.md`.
+
 **systemd and units**
 - `Accept=no` sockets pass the listening socket through sd_listen_fds. **Verified** (audit).
 - Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk.
