@@ -4,6 +4,10 @@ A microkernel platform for hosting MCP servers on Linux. MCP servers run as syst
 
 KBI implements the full MCP specification (2025-11-25 revision) including tools, resources, prompts, sampling, elicitation, tasks, progress, logging, and all notification types.
 
+## Why KBI
+
+An agent that can reach many MCP servers quickly drowns in tools. Listing every tool name and schema from every server in the client's context crowds out the actual work and makes multi-server tasks harder, not easier. KBI presents all of an agent's permitted servers as one MCP server and keeps the client's context small: a short set of directly listed tools, a map of everything else, and detail on demand. See "Tool discovery" below.
+
 ## How it works
 
 KBI has one custom component: a message router (the kernel) that multiplexes MCP traffic between agents and servers over Unix sockets. Everything else is delegated to systemd and the Linux kernel.
@@ -62,7 +66,7 @@ KBI ships with five system servers (Ring 0) that provide platform infrastructure
 
 **sampling** — LLM access broker. Configures fallback LLM providers for sampling requests when agents don't support sampling natively. Tracks per-agent and per-server token budgets. The admin's API keys live here.
 
-**agent-gateway** — Manages agent user accounts and resolves permissions. When an agent connects, the kernel asks agent-gateway to look up the user's group memberships and build its permission profile. Handles tier classification (which tools are listed directly vs. gated behind namespace discovery).
+**agent-gateway** — Decides how each agent sees the platform. When an agent connects, the kernel gives agent-gateway the agent's permitted servers, and agent-gateway returns the agent's profile: which servers and tools are listed directly (tier classification), and the KBI instructions the kernel sends to the agent's client (see "Tool discovery"). The kernel enforces the result. Agent accounts themselves are managed by root with the `kbi` CLI.
 
 **core-fs** — Filesystem tools: `read_file`, `write_file`, `list_directory`, `search_files`, `grep`, `execute_command`. These are Tier 1 tools listed directly in every agent's tool list.
 
@@ -82,7 +86,9 @@ To avoid context window bloat from hundreds of tool definitions, KBI uses tiered
 
 **Tier 1** tools (core-fs by default) are listed directly in the agent's tool list — always visible, no extra steps.
 
-**Tier 2** tools (everything else) are behind namespace gating. The agent sees namespace summaries in its system prompt ("postgres — Database queries and analysis") and two meta-tools: `list_namespace_tools` to get full tool schemas for a namespace, and `read_skill` to fetch the server's usage documentation. Agents load tool definitions on demand rather than carrying all of them in context.
+**Tier 2** tools (everything else) are behind namespace gating. The agent sees two meta-tools: `list_namespace_tools` to get full tool schemas for a namespace, and `read_skill` to fetch the server's usage documentation. Agents load tool definitions on demand rather than carrying all of them in context.
+
+**KBI instructions** tell the model what exists. To the agent's client, KBI is a single MCP server, and like any MCP server it returns `instructions` when the client connects. Agent-gateway assembles these for each agent: the namespaces the agent may use, each with a one-line summary ("postgres — Database queries and analysis"), and how to reach them through the meta-tools. Calling `list_namespace_tools` with no namespace returns the agent's current namespaces, so the map stays accurate if servers are installed or access changes during a session. Without the instructions, a model would not know Tier 2 namespaces exist. (Earlier documents call this the agent's "system prompt".)
 
 Every MCP server exposes a `skill://` resource with a standard SKILL.md documenting its tools, common workflows, and limitations.
 
