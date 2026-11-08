@@ -41,7 +41,6 @@ cleanup() {
     for u in "${USERS[@]}"; do id "$u" >/dev/null 2>&1 && userdel -r "$u" >/dev/null 2>&1; done
     rm -f /etc/userdb/kbispikeu.user /etc/userdb/kbispikeg.group /etc/userdb/kbispikeu:kbispikeg.membership
     rm -rf "$OUT" "$EG" /run/kbi-spike /var/lib/kbi-spike-state /var/lib/kbi-spike-r2 /home/kbispother
-    [ -n "${SOCAT_PID:-}" ] && kill "$SOCAT_PID" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -82,11 +81,35 @@ got="$(outfile fds)"
 if [[ "$got" == 2* && "$got" == *units* && "$got" == *admin* ]]; then report PASS sockets-two-fds "$got"; else report FAIL sockets-two-fds "got: '$got'"; fi
 
 # 2. Egress socket from a 0700 root directory, bound into the unit's
-#    RuntimeDirectory, reached by a static service account (ADR-0012 d1, ADR-0020).
-if command -v socat >/dev/null; then
+#    RuntimeDirectory, reached by a static service account and by a dynamic
+#    user (ADR-0012 d1, ADR-0020). The listener is systemd itself: an
+#    Accept=yes socket that answers "pong". The client is python3, or curl.
+if command -v python3 >/dev/null; then
+    cat > /run/kbi-spike/client.py <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(3)
+s.connect(sys.argv[1])
+print(s.recv(64).decode().strip())
+PY
+    chmod 644 /run/kbi-spike/client.py
+    client() { echo "$(command -v python3) /run/kbi-spike/client.py $1"; }
+elif command -v curl >/dev/null; then
+    client() { echo "$(command -v curl) -s --max-time 3 --http0.9 --unix-socket $1 http://localhost/"; }
+else
+    client() { echo ""; }
+fi
+if [ -n "$(client x)" ]; then
     mkdir -p "$EG"; chmod 0700 "$EG"
-    socat UNIX-LISTEN:"$EG"/s.sock,fork,mode=666 SYSTEM:'echo pong' & SOCAT_PID=$!
-    sleep 0.5
+    unit kbi-spike-pong.socket "[Socket]
+ListenStream=$EG/s.sock
+SocketMode=0666
+Accept=yes"
+    unit kbi-spike-pong@.service "[Service]
+ExecStart=/bin/echo pong
+StandardInput=socket
+StandardOutput=socket"
+    systemctl daemon-reload; systemctl start kbi-spike-pong.socket
     for who in "User=kbispsvc1" "DynamicUser=yes"; do
         tag="${who%%=*}"
         unit kbi-spike-bind-$tag.service "[Service]
@@ -95,7 +118,7 @@ $who
 RuntimeDirectory=kbi-spike-rt-$tag
 BindReadOnlyPaths=$EG/s.sock:/run/kbi-spike-rt-$tag/egress.sock
 PrivateNetwork=yes
-ExecStart=/bin/sh -c 'socat -T2 - UNIX-CONNECT:/run/kbi-spike-rt-$tag/egress.sock </dev/null'
+ExecStart=$(client /run/kbi-spike-rt-$tag/egress.sock)
 StandardOutput=file:$OUT/bind-$tag
 StandardError=file:$OUT/bind-$tag.err"
         run_oneshot kbi-spike-bind-$tag.service >/dev/null
@@ -103,8 +126,18 @@ StandardError=file:$OUT/bind-$tag.err"
         if [ "$got" = pong ]; then report PASS "runtime-dir-bind ($tag)" "connect() through the bind works"
         else report FAIL "runtime-dir-bind ($tag)" "got: '$got' $(outfile bind-$tag.err | head -2)"; fi
     done
+    # Control: the same account without the bind cannot reach the 0700 directory.
+    unit kbi-spike-nobind.service "[Service]
+Type=oneshot
+User=kbispsvc1
+ExecStart=$(client $EG/s.sock)
+StandardOutput=file:$OUT/nobind
+StandardError=file:$OUT/nobind.err"
+    run_oneshot kbi-spike-nobind.service >/dev/null
+    if [ "$(outfile nobind)" = pong ]; then report FAIL "egress-dir-is-private" "reached the socket without the bind"
+    else report PASS "egress-dir-is-private" "no access without the bind, as intended"; fi
 else
-    report INFO runtime-dir-bind "socat not installed; skipped"
+    report INFO runtime-dir-bind "neither python3 nor curl installed; skipped"
 fi
 
 # 3. ProtectHome=tmpfs plus BindPaths of the account's home (ADR-0014 d11).
