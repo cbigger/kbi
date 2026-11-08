@@ -2579,7 +2579,7 @@ Each item is to be confirmed on the target systemd version (250 or later) or wit
 - `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012). **Verified** for a static account and a dynamic user, including that the directory is unreachable without the bind (ADR-0022).
 - `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012).
 - At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012). **Verified** (ADR-0022).
-- systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account; check whether ownership is adjusted at the top level only or recursively (ADR-0020). The check ran, but its observation was not captured (ADR-0022).
+- systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account (ADR-0020). **Verified** (ADR-0022): ownership is adjusted recursively when the account changes.
 - Template units rendered into `/etc/systemd/system` with `User=%i` instantiate correctly for every username accepted under ADR-0011 d7 (ADR-0020). **Verified** for an ordinary username (ADR-0022). Other accepted forms remain.
 - The effective authority of a root-run per-agent instance with an empty capability bounding set, `ProtectSystem=strict` and `ProtectHome=tmpfs` (ADR-0020).
 - A drop-in adding `IPAddressAllow=` to an egress unit with the deny table permits exactly the approved range (ADR-0021).

@@ -279,7 +279,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | `SystemCallErrorNumber=EPERM` everywhere. Ring 2 `TasksMax` defaults to 64. No tmpfs over `/etc` at Ring 2. Ring 2 is tested with Node and Python. | 0012 d4 to d7 |
 | Core-fs has `KBI_ROLE=agent-fs`, not `KBI_RING=0`. | 0012 d16 |
 | CI verifies units against an installed tree or with stub executables. | 0012 d20 |
-| Verified on Debian 13 with systemd 257: two sockets through `Sockets=`; socket binds into `RuntimeDirectory=` for static and dynamic users, and the egress directory is unreachable without the bind; `ProtectHome=tmpfs` with a home bind; `User=%i` templates; instance-specific overrides; Ring 2 mounts. `scripts/spikes/systemd-behaviour.sh` is run again per target distribution. | 0022 d1 to d3 |
+| Verified on Debian 13 with systemd 257: two sockets through `Sockets=`; socket binds into `RuntimeDirectory=` for static and dynamic users, and the egress directory is unreachable without the bind; `ProtectHome=tmpfs` with a home bind; `User=%i` templates; instance-specific overrides; Ring 2 mounts; `StateDirectory=` ownership adjusted recursively when a unit's static account changes. `scripts/spikes/systemd-behaviour.sh` is run again per target distribution. | 0022 d1 to d3 |
 | Configuration and secrets come through LoadCredential. | Revision 2 conventions, 0010 d4 |
 | Server units are not ordered after the kernel. | Revision 2 conventions |
 

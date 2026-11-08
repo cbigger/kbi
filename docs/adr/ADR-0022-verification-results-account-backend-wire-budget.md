@@ -7,12 +7,14 @@ Source: results of `scripts/spikes/systemd-behaviour.sh` in a disposable Debian 
 
 ## Context
 
-**Verification run.** The systemd behaviours Phases 1 to 4 depend on were checked with `scripts/spikes/systemd-behaviour.sh` in a disposable Qubes VM running Debian 13 (trixie) with systemd 257. As reported, every check passed except `userdb-dropins`. The environment showed:
+**Verification run.** The systemd behaviours Phases 1 to 4 depend on were checked with `scripts/spikes/systemd-behaviour.sh` in a disposable Qubes VM running Debian 13 (trixie) with systemd 257.13. Eight checks passed, `userdb-dropins` failed, and two reported observations. The environment showed:
 
-- `passwd: files systemd` in `nsswitch.conf`, so nss-systemd is configured;
-- `systemd-userdbd` inactive.
+- `passwd: files` in `nsswitch.conf`, so nss-systemd is not configured;
+- `systemd-userdbd` and `systemd-resolved` inactive.
 
-**Why the userdb check failed.** Drop-in records in `/etc/userdb/` are served by systemd-userdbd. Debian ships it as a separate package, `systemd-userdbd`, which is not installed by default. With nss-systemd configured but userdbd absent, drop-in records do not resolve. ADR-0009 d15 would select the userdb back end on such a host, because nss-systemd is enabled. Accounts KBI created would then silently fail to resolve.
+An earlier report from another Debian 13 VM showed `passwd: files systemd`, also with systemd-userdbd inactive. Drop-ins did not resolve there either.
+
+**Why the userdb check failed.** Drop-in records in `/etc/userdb/` are served by systemd-userdbd and reach ordinary programs only through nss-systemd. Debian ships systemd-userdbd as a separate package, `systemd-userdbd`, which is not installed by default, and it does not always configure nss-systemd. ADR-0009 d15 selects the userdb back end whenever nss-systemd is enabled. On a host like the earlier one, it would choose userdb, and the accounts KBI created would silently fail to resolve.
 
 **The preference for userdb.** ADR-0009 preferred userdb because kbi-apply would need write access only to `/etc/userdb/`, and one file per record fits kbi-apply's hash-and-own model. Weighed against the design principles, the preference is wrong as a default:
 
@@ -32,9 +34,9 @@ Source: results of `scripts/spikes/systemd-behaviour.sh` in a disposable Debian 
    - `ProtectHome=tmpfs` with `BindPaths=` of the account's home: only that home is visible, and it is writable (ADR-0014 d11);
    - `User=%i` template instances, and an instance-specific unit file taking precedence over the template (ADR-0011 d11, ADR-0014 d12);
    - Ring 2 mounts: `TemporaryFileSystem=/var:ro` with `StateDirectory=`, a package bind and `PrivateUsers=yes` under a static account (ADR-0012, ADR-0020).
-2. Two checks report observations rather than pass or fail, and their detailed output was not captured, so they stay open in Appendix A:
-   - state-directory ownership after switching accounts, top-level against recursive (ADR-0020 d11, whose explicit reassignment by kbi-apply does not depend on it);
-   - resolver access, which is skipped where systemd-resolved is inactive (ADR-0012 d8).
+2. Two checks report observations rather than pass or fail:
+   - **State-directory ownership.** When a unit's `User=` changed from one static account to another, systemd re-owned the existing `StateDirectory=`, both the top-level directory and a nested file. Ownership is adjusted recursively, so a kept state directory serves a reinstalled server's new account. ADR-0020 d11's explicit reassignment remains as a safeguard.
+   - **Resolver access.** Skipped, because systemd-resolved was inactive. It stays open in Appendix A (ADR-0012 d8).
 3. The checks remain in `scripts/spikes/systemd-behaviour.sh` and are run again on each target distribution and systemd version before release.
 
 ### Account back end
@@ -69,5 +71,5 @@ Source: results of `scripts/spikes/systemd-behaviour.sh` in a disposable Debian 
 
 ## Verification needed
 
-- Run `scripts/spikes/systemd-behaviour.sh` on Fedora, to record whether systemd-userdbd is active there by default, and to capture the state-directory ownership and resolver observations.
+- Run `scripts/spikes/systemd-behaviour.sh` on Fedora, to record whether nss-systemd and systemd-userdbd are active there by default, and to check resolver access with systemd-resolved running.
 - On a Debian host with `systemd-userdbd` installed and its socket active, confirm that the userdb check passes. This would confirm userdbd's absence as the cause.
