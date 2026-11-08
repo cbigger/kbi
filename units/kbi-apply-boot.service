@@ -13,10 +13,10 @@ StandardError=journal
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID
 
 ProtectSystem=strict
-# userdb back end (ADR-0009 d14). The shadow-utils back end replaces /etc/userdb
-# with /etc (ADR-0009 d15); platform install writes the right line. /home is the
-# home base directory from useradd's defaults (ADR-0014 d14).
-ReadWritePaths=/etc/userdb /etc/systemd/system /etc/kbi /var/lib/kbi /home
+# shadow-utils back end, the default (ADR-0022 d4, d6). With the userdb back end,
+# platform install narrows /etc to /etc/userdb /etc/systemd/system /etc/kbi.
+# /home is the home base directory from useradd's defaults (ADR-0014 d14).
+ReadWritePaths=/etc /var/lib/kbi /home
 ProtectHome=no
 PrivateTmp=yes
 PrivateDevices=yes

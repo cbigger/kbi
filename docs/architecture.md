@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0021 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0022 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -22,6 +22,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **KBI instructions,** the per-agent `instructions` assembled by agent-gateway, are defined as the delivery path for tiered discovery (ADR-0019; 7).
 - **Server identity.** Shared servers run as static service accounts (`kbi-mcp-<name>`), and system servers as static accounts. Packages may be per-agent: approved by root, running as each agent. Only the egress proxies still use DynamicUser (ADR-0020; 1.5, 3, 9.8).
 - **Gaps closed.** The registry reads quarantine directly. The sampling server's network comes from a root-written sampling approval. Approved private destinations carry an address range (ADR-0021; 3.3, 3.6, 10).
+- **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
 
 ---
 
@@ -604,10 +605,11 @@ StandardError=journal
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID
 
 ProtectSystem=strict
-# userdb back end (ADR-0009 d14). The shadow-utils back end replaces /etc/userdb with /etc
-# (ADR-0009 d15). Platform install writes the right line. /home is the home base directory
-# from useradd's defaults, so kbi-apply can create home directories (ADR-0014 d14).
-ReadWritePaths=/etc/userdb /etc/systemd/system /etc/kbi /var/lib/kbi /home
+# shadow-utils back end, the default (ADR-0022 d4, d6). With the userdb back end,
+# platform install narrows /etc to /etc/userdb /etc/systemd/system /etc/kbi.
+# /home is the home base directory from useradd's defaults, so kbi-apply can
+# create home directories (ADR-0014 d14).
+ReadWritePaths=/etc /var/lib/kbi /home
 ProtectHome=no
 PrivateTmp=yes
 PrivateDevices=yes
@@ -1566,7 +1568,8 @@ listing_cache = "/var/lib/kbi/kernel/listings"
 [routing]
 namespace_separator = "__"              # validated: allowed characters, cannot occur in server names
 resource_scheme = "kbi"                 # kbi://<server>/<original URI, verbatim>
-max_wire_name = 64                      # minimum 32 (ADR-0013 d8)
+# Minimum 34 (ADR-0013 d8, ADR-0022 d8).
+max_wire_name = 64
 
 [connection]
 connect_timeout_secs = 10
@@ -1615,7 +1618,9 @@ unit_directory = "/etc/systemd/system"
 audit_log = "/var/lib/kbi/audit/apply.log"
 
 [accounts]
-backend = "userdb"                      # userdb | shadow; detected and set at platform install
+# shadow (default) | userdb. Platform install offers userdb only when nss-systemd is
+# configured and systemd-userdbd is active (ADR-0022 d5).
+backend = "shadow"
 home_base = "/home"                     # from useradd's defaults; set at platform install
 
 [packages]
@@ -1787,11 +1792,11 @@ $ kbi agent network claude proxied --host github.com:443 --host crates.io:443
 - **Changes made outside KBI:** kbi-apply never reverts root's changes made by other means (`usermod`, editing userdb files). `kbi doctor` lists differences for information only.
 - **Groups that bypass the kernel:** a record may list any extra groups. When one of them bypasses the kernel (`kbi-system`, `kbi-apply-units`), the CLI warns but does not refuse.
 
-**Storage** (ADR-0009 d14 and d15):
-- **userdb:** where nss-systemd is enabled, accounts, groups and memberships are systemd JSON records in `/etc/userdb/`.
-- **shadow-utils:** used otherwise.
+**Storage** (ADR-0022 d4 to d6):
+- **shadow-utils, the default:** accounts, groups and memberships are ordinary `/etc/passwd`, `/etc/group` and `/etc/shadow` entries. Root can manage them with `usermod`, `gpasswd` and the other standard tools.
+- **userdb, an option chosen at platform install:** accounts are systemd JSON records in `/etc/userdb/`. It is offered only when nss-systemd is configured for `passwd` and `group` and `systemd-userdbd` is active. Without userdbd, drop-in records do not resolve; stock Debian 13 is an example. Shadow-utils tools do not see userdb accounts.
 
-Platform install detects which applies.
+The installer reports which back end it chose and why.
 
 ### 9.4 Connecting clients
 
@@ -1859,7 +1864,7 @@ kbi-kernel         primary group kbi-system: reaches every server socket
 Servers are Linux accounts too (ADR-0020):
 - **Shared installed servers** run as `kbi-mcp-<name>`:
   - a system account with a system-range UID, its state directory as home, and `nologin`;
-  - created by kbi-apply at install, through the same userdb or shadow-utils back end as agents;
+  - created by kbi-apply at install, through the same back end as agents (shadow-utils by default);
   - never a member of `kbi-agents`, so it can never connect to the kernel as an agent;
   - root may grant it access with ordinary tools (groups, ACLs, file ownership, database roles), and KBI never reverts this;
   - removed at uninstall, with its state kept unless `--purge` is given; a reinstall reassigns kept state to the new account.
@@ -2087,8 +2092,9 @@ Installing a server again under the same name later is an ordinary new install w
 ├── archive/<server>/<timestamp>/       # 0700; approvals and config of uninstalled servers
 └── ring-defaults/ring{0,1,2}.yaml      # non-floor defaults read by policy
 
-/etc/userdb/                            # agent accounts, kbi-server-* groups, memberships
-                                        #   (userdb back end; otherwise shadow-utils)
+/etc/passwd, /etc/group, /etc/shadow    # agent and server accounts, kbi-server-* groups
+                                        #   (shadow-utils back end, the default)
+/etc/userdb/                            # the same, when root chose the userdb back end
 
 /etc/systemd/system/                    # written by kbi-apply (root may add drop-ins)
 ├── kbi-mcp-<server>.{service,socket}
@@ -2570,21 +2576,21 @@ Each item is to be confirmed on the target systemd version (250 or later) or wit
 - `Accept=no` sockets pass the listening socket through sd_listen_fds. **Verified** (audit).
 - Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk.
 - `ListenStream=` under `/run/kbi/agents/<user>/` creates the directory with `DirectoryMode=`, with modes that let the kernel connect (ADR-0011).
-- `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012).
+- `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012). **Verified** for a static account and a dynamic user, including that the directory is unreachable without the bind (ADR-0022).
 - `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012).
-- At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012).
-- systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account; check whether ownership is adjusted at the top level only or recursively (ADR-0020).
-- Template units rendered into `/etc/systemd/system` with `User=%i` instantiate correctly for every username accepted under ADR-0011 d7 (ADR-0020).
+- At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012). **Verified** (ADR-0022).
+- systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account; check whether ownership is adjusted at the top level only or recursively (ADR-0020). The check ran, but its observation was not captured (ADR-0022).
+- Template units rendered into `/etc/systemd/system` with `User=%i` instantiate correctly for every username accepted under ADR-0011 d7 (ADR-0020). **Verified** for an ordinary username (ADR-0022). Other accepted forms remain.
 - The effective authority of a root-run per-agent instance with an empty capability bounding set, `ProtectSystem=strict` and `ProtectHome=tmpfs` (ADR-0020).
 - A drop-in adding `IPAddressAllow=` to an egress unit with the deny table permits exactly the approved range (ADR-0021).
 - The sampling server's network drop-in works on top of the shipped unit, in both proxied and direct forms (ADR-0021).
-- `Sockets=` with two `FileDescriptorName=` sockets delivers both to kbi-apply and to the kernel (ADR-0012).
+- `Sockets=` with two `FileDescriptorName=` sockets delivers both to kbi-apply and to the kernel (ADR-0012). **Verified** (ADR-0022).
 - `Wants=` on system sockets with `Type=notify` gives the intended boot ordering (ADR-0017).
 - systemd quoting and escaping for `ExecStart=` and `Environment=` (`%`, `$`) round-trip through `systemctl show` (ADR-0008).
 - `systemd-analyze verify` runs inside kbi-apply's sandbox against the live unit directory (ADR-0008).
 - `DropInPaths` and unit properties are sufficient for `kbi server show --effective` (ADR-0008).
-- An instance-specific unit file (`kbi-core-fs@root.service`) takes precedence over the template.
-- `ProtectHome=tmpfs` with `BindPaths=` of the home directory exposes exactly that directory, including for symlinked homes and homes on other mounts (ADR-0014).
+- An instance-specific unit file (`kbi-core-fs@root.service`) takes precedence over the template. **Verified** (ADR-0022).
+- `ProtectHome=tmpfs` with `BindPaths=` of the home directory exposes exactly that directory, including for symlinked homes and homes on other mounts (ADR-0014). **Verified** for a home under `/home` (ADR-0022). Symlinked homes and homes on other mounts remain.
 - LoadCredential reads 0600 root sources inside 0700 directories for static service accounts and DynamicUser services (ADR-0010).
 - Quarantine and packages are on one filesystem, so the install rename is atomic. Platform install checks this (ADR-0010).
 - A server's `StateDirectory=` persists across restarts and package updates (ADR-0016).
@@ -2592,7 +2598,7 @@ Each item is to be confirmed on the target systemd version (250 or later) or wit
 
 **Accounts**
 - userdb and shadow-utils back ends create system accounts from the system UID range for `kbi-mcp-<name>` (ADR-0020).
-- userdb record format and naming (`.user`, `.group`, `.membership`). nss-systemd resolves them for `getpwuid`, `getgrouplist`, `User=` and `SupplementaryGroups=`, and picks up new files without a restart (ADR-0009).
+- userdb record format and naming (`.user`, `.group`, `.membership`). nss-systemd resolves them for `getpwuid`, `getgrouplist`, `User=` and `SupplementaryGroups=`, and picks up new files without a restart (ADR-0009). Applies only when root chooses the userdb back end. On Debian 13 with systemd 257, drop-ins did not resolve without systemd-userdbd (ADR-0022).
 - systemd's username rules for `User=` (ADR-0011).
 - SO_PEERCRED reports the bridge's credentials under `run0`, `sudo -u` and lingering user services (ADR-0014).
 - Core-fs behaves correctly for an adopted account with a login shell and an existing home (ADR-0011).
@@ -2662,5 +2668,6 @@ Each item is to be confirmed on the target systemd version (250 or later) or wit
 | 0019 | Agent-gateway's role and KBI's instructions to clients |
 | 0020 | Server identity: static service accounts and per-agent instancing |
 | 0021 | Quarantine access, the sampling server's network, and approved private destinations |
+| 0022 | systemd verification results, shadow-utils as the default account back end, and the minimum wire budget |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0021 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0022 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

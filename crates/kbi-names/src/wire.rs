@@ -13,8 +13,9 @@ use thiserror::Error;
 pub const SEPARATOR: &str = "__";
 /// Default wire-name budget (ADR-0013 d8).
 pub const DEFAULT_MAX_WIRE_NAME: usize = 64;
-/// Smallest budget the kernel accepts (ADR-0013 d8).
-pub const MIN_WIRE_NAME: usize = 32;
+/// Smallest budget the kernel accepts: room for the longest server name and the
+/// 12-character collision hash (ADR-0013 d8 as amended by ADR-0022 d8).
+pub const MIN_WIRE_NAME: usize = 34;
 /// Hash length for mapped names.
 pub const HASH_LEN: usize = 6;
 /// Hash length used when a mapped name collides (ADR-0013 d5).
@@ -188,18 +189,19 @@ mod tests {
     #[test]
     fn budget_rules() {
         assert_eq!(
-            wire_name("s", "x", 31),
-            Err(WireError::BudgetTooSmall { max: 31 })
+            wire_name("s", "x", 33),
+            Err(WireError::BudgetTooSmall { max: 33 })
         );
         // Longest server at the minimum budget still maps with the default hash.
         let server = "a".repeat(crate::SERVER_NAME_MAX);
         let w = wire_name(&server, "some.tool.name", MIN_WIRE_NAME).unwrap();
         assert!(w.len() <= MIN_WIRE_NAME);
-        // The 12-character collision hash cannot fit a 20-character server at 32.
-        assert!(matches!(
-            wire_name_with_hash(&server, "some.tool.name", MIN_WIRE_NAME, COLLISION_HASH_LEN),
-            Err(WireError::DoesNotFit { .. })
-        ));
+        // The 12-character collision hash also fits a 20-character server at the minimum.
+        let c = wire_name_with_hash(&server, "some.tool.name", MIN_WIRE_NAME, COLLISION_HASH_LEN)
+            .unwrap();
+        assert!(c.len() <= MIN_WIRE_NAME, "{c}");
+        let c = mapped(&server, "query", MIN_WIRE_NAME, COLLISION_HASH_LEN).unwrap();
+        assert!(c.len() <= MIN_WIRE_NAME, "{c}");
     }
 
     #[test]

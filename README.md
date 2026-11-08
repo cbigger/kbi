@@ -121,7 +121,7 @@ MCP lets servers ask the client to run an LLM completion (sampling) or to ask th
 
 ## Requirements
 
-- Linux with systemd 250 or later. systemd-userdb with nss-systemd is preferred; shadow-utils is supported.
+- Linux with systemd 250 or later. Accounts use shadow-utils by default; systemd-userdb (nss-systemd with systemd-userdbd) is an option chosen at install.
 - Rust toolchain, for building from source.
 
 ## Using KBI (target workflow)

@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0021, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0022, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -68,7 +68,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Tool and prompt wire names are `<server>__<name>`. A name that is valid and fits the budget passes through unchanged. Any other name is mapped: invalid characters become `_`, `_<first 6 hex of SHA-256 of the original name>` is appended, and the result is truncated to fit. The mapping depends only on the server and original name. | 0013 d1 to d4 |
 | A mapped-name collision gets a 12-character hash and is reported. No tool is excluded. | 0013 d5 |
 | The original name is exposed in `_meta` as `dev.kbi/originalName` and in `list_namespace_tools`. The install review shows mapped names. | 0013 d6 and d7 |
-| `max_wire_name` defaults to 64; the minimum is 32. | 0013 d8 |
+| `max_wire_name` defaults to 64; the minimum is 34, so the collision fallback always fits. | 0013 d8, 0022 d8 |
 | The routing table is authoritative. Splitting on the first `__` is used only as a fallback. | 0013 d10 |
 | The default separator is `__` (validated). | 0004 d6, 0018 d11 |
 | Duplicate names within one server: the first listed wins, duplicates are reported, and there is no `tool_collision` setting. | 0018 d12 |
@@ -176,7 +176,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Account and installation changes are not exposed as MCP tools. | 0009 d11 |
 | After applying a change, kbi-apply notifies the kernel over the control socket. The kernel then re-resolves the agent, closes lost sessions, sends `list_changed`, kills exec commands if exec was revoked, and closes connections if the agent was removed. Manual changes take effect at next connect, on `kbi agent refresh`, or at `policy_cache_ttl_secs` (300). | 0009 d12 |
 | Removing a server removes it from every record before its group is deleted. | 0009 d13 |
-| Storage is userdb records in `/etc/userdb/` where nss-systemd is enabled; otherwise shadow-utils with `ReadWritePaths=/etc`. Platform install detects which applies. | 0009 d14 and d15 |
+| Storage is shadow-utils by default: ordinary `/etc/passwd`, `/etc/group` and `/etc/shadow` entries that root manages with the standard tools. Userdb is an option root chooses at platform install, offered only when nss-systemd is configured for `passwd` and `group` and `systemd-userdbd` is active. The installer reports its choice. | 0009 d14 and d15 as amended by 0022 d4 and d5 |
 | Platform accounts are created through `sysusers.d`: `kbi-kernel`, `kbi-system`, `kbi-agents`, `kbi-exec`, `kbi-apply-units`. | 0009 d16 |
 | The `kbi-apply-accounts` socket and group are removed. | 0009 d1 |
 
@@ -250,6 +250,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | `systemd-analyze verify` runs before install, and errors block it. CI runs golden-file, round-trip and fuzz tests on the renderer. | 0008 d16 and d17 |
 | Root's drop-ins are never read, touched or reacted to. `kbi server show --effective` and `kbi doctor` display them for visibility only. | 0008 d18 and d19 |
 | The unit sets `ProtectHome=no` and includes the home base directory (from `useradd` defaults) in `ReadWritePaths=`. | 0014 d14 |
+| Default `ReadWritePaths=/etc /var/lib/kbi /home` (shadow-utils); with userdb, narrowed to `/etc/userdb /etc/systemd/system /etc/kbi /var/lib/kbi /home`. `apply.toml` records `[accounts] backend`, default `shadow`. | 0022 d6 |
 
 ## 17. Records, ownership and lifecycle
 
@@ -278,6 +279,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | `SystemCallErrorNumber=EPERM` everywhere. Ring 2 `TasksMax` defaults to 64. No tmpfs over `/etc` at Ring 2. Ring 2 is tested with Node and Python. | 0012 d4 to d7 |
 | Core-fs has `KBI_ROLE=agent-fs`, not `KBI_RING=0`. | 0012 d16 |
 | CI verifies units against an installed tree or with stub executables. | 0012 d20 |
+| Verified on Debian 13 with systemd 257: two sockets through `Sockets=`; socket binds into `RuntimeDirectory=` for static and dynamic users, and the egress directory is unreachable without the bind; `ProtectHome=tmpfs` with a home bind; `User=%i` templates; instance-specific overrides; Ring 2 mounts. `scripts/spikes/systemd-behaviour.sh` is run again per target distribution. | 0022 d1 to d3 |
 | Configuration and secrets come through LoadCredential. | Revision 2 conventions, 0010 d4 |
 | Server units are not ordered after the kernel. | Revision 2 conventions |
 
@@ -359,6 +361,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - `DynamicUser=yes` for installed servers and system servers, DynamicUser as a ring-floor element, and `/var/lib/private` state for servers (ADR-0020).
 - Quarantine at 0700 with a read-only mount for the registry (ADR-0021).
 - Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
+- Userdb as the preferred account back end, and nss-systemd alone as the detection rule (ADR-0022).
+- A minimum wire budget of 32 (ADR-0022).
 - The polkit rule and any kernel unit control (0002 d2).
 - Staging directories, the directive allow-list, and policy rendering unit text (0002 d4 and d5).
 - `kbi-apply-accounts`; agent-gateway account tools (`create_agent`, `set_agent_permissions`, `disconnect_agent`) and `user_mgmt.rs`.
@@ -394,7 +398,7 @@ These are implementation-level details needed to write consistent units and exam
 8. Listing caps, the summary length and the downstream-instructions cap stay compiled-in defaults, not kernel.toml keys, since no ADR made them configurable.
 9. `kbi tier hide` and `kbi tier unhide` CLI commands for the `hide` lists, since the CLI is the writer of `tiers.yaml`.
 10. The postgres example uses `localhost`, which resolves through `/etc/hosts` with no DNS, so it needs no `resolver: system`.
-11. apply.toml gains `[accounts] backend = "userdb" | "shadow"` and `home_base`, both set by platform install.
+11. apply.toml gains `[accounts] backend = "shadow" | "userdb"` (default `shadow`, ADR-0022 d6) and `home_base`, both set by platform install.
 12. A oneshot unit, `kbi-apply-boot.service`, ordered before the kernel, implements "kbi-apply applies agent records at boot" (ADR-0009 d7). kbi-apply itself is socket-activated and would not otherwise run at boot.
 13. Following ADR-0018 d10, the `confirmation` block is removed from the manifest and profile schemas until the open item in ADR-0007 is decided, because no field may ship without an enforcement test.
 14. System-server tool sets are reduced to match the decisions:
