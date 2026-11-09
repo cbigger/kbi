@@ -7,7 +7,10 @@
 //! outputs (ADR-0017 d6).
 
 mod agent;
+mod errors;
+mod requests;
 mod session;
+mod table;
 pub mod types;
 
 #[cfg(test)]
@@ -16,13 +19,15 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::config::KernelConfig;
 use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
 
 use agent::AgentConn;
+use requests::InFlight;
 use session::Session;
+use table::RoutingTable;
 pub use types::*;
 
 /// The MCP revision the kernel supports, on both sides (ADR-0018 d14, d15).
@@ -54,6 +59,13 @@ pub struct Router {
     agents: BTreeMap<ConnId, AgentConn>,
     sessions: BTreeMap<SessionId, Session>,
     session_index: HashMap<(SessionOwner, SessionTarget), SessionId>,
+    table: RoutingTable,
+    /// Every forwarded request, by kernel ID.
+    in_flight: HashMap<RequestId, InFlight>,
+    /// (agent connection, the agent's request ID) → kernel ID.
+    agent_requests: HashMap<(ConnId, RequestId), RequestId>,
+    /// (session, kernel progress token) → kernel ID (ADR-0007 d17).
+    progress: HashMap<(SessionId, String), RequestId>,
     next_session: u64,
     next_request: i64,
 }
@@ -66,6 +78,10 @@ impl Router {
             agents: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_index: HashMap::new(),
+            table: RoutingTable::default(),
+            in_flight: HashMap::new(),
+            agent_requests: HashMap::new(),
+            progress: HashMap::new(),
             next_session: 1,
             next_request: 1,
         }
@@ -154,14 +170,5 @@ pub fn target_for(server: &str, user: &str) -> SessionTarget {
         SessionTarget::Installed {
             server: server.to_string(),
         }
-    }
-}
-
-/// The error sent to an agent whose request cannot reach its server.
-fn unavailable(server: &str, reason: &str) -> RpcError {
-    RpcError {
-        code: -32603,
-        message: format!("server {server} is unavailable"),
-        data: Some(json!(reason)),
     }
 }

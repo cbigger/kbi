@@ -4,8 +4,8 @@
 use serde_json::{json, Value};
 
 use super::{
-    unavailable, AuditEvent, CloseReason, ConnId, Dest, Output, Router, SessionId, SessionOwner,
-    SessionTarget, TimerId, PROTOCOL_VERSION,
+    AuditEvent, CloseReason, ConnId, Dest, Output, Router, SessionId, SessionOwner, SessionTarget,
+    TimerId, PROTOCOL_VERSION,
 };
 use crate::jsonrpc::parser::ParseError;
 use crate::jsonrpc::types::{Message, Request, RequestId, Response, RpcError};
@@ -31,13 +31,6 @@ pub(super) enum Origin {
     Kernel,
 }
 
-/// A request waiting for its session to become ready.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Queued {
-    pub request: Request,
-    pub origin: Origin,
-}
-
 #[derive(Debug)]
 pub(super) struct Session {
     pub owner: SessionOwner,
@@ -49,7 +42,9 @@ pub(super) struct Session {
     pub capabilities: Value,
     /// The server's own `instructions`, returned on demand (ADR-0019 d8).
     pub instructions: Option<String>,
-    pub queued: Vec<Queued>,
+    /// Requests waiting for the session to become ready. Their origins are
+    /// recorded in the router's in-flight table.
+    pub queued: Vec<Request>,
 }
 
 /// Client capabilities the kernel advertises to a server. Sampling,
@@ -101,18 +96,6 @@ impl Router {
         id
     }
 
-    /// Send a request on a session now if it is ready, or queue it.
-    pub(super) fn submit(&mut self, session: SessionId, request: Request, origin: Origin) {
-        let Some(s) = self.sessions.get_mut(&session) else {
-            return;
-        };
-        if s.state == SessionState::Ready {
-            self.send(Dest::Session(session), Message::Request(request));
-        } else {
-            s.queued.push(Queued { request, origin });
-        }
-    }
-
     pub(super) fn session_connected(&mut self, session: SessionId) {
         let Some(s) = self.sessions.get(&session) else {
             return;
@@ -149,13 +132,10 @@ impl Router {
                 SessionState::Initializing { init_id } if resp.id.as_ref() == Some(&init_id) => {
                     self.initialize_response(session, resp)
                 }
-                _ => self.audit(
-                    AuditEvent::ResponseDropped,
-                    json!({ "session": session.to_string(), "id": resp.id, "reason": "no matching request" }),
-                ),
+                _ => self.route_server_response(session, resp),
             },
             Message::Request(req) => self.server_request(session, req),
-            Message::Notification(_) => {}
+            Message::Notification(n) => self.route_server_notification(session, n),
         }
     }
 
@@ -202,8 +182,8 @@ impl Router {
             AuditEvent::SessionReady,
             json!({ "session": session.to_string(), "server": server, "revision": PROTOCOL_VERSION }),
         );
-        for q in queued {
-            self.send(Dest::Session(session), Message::Request(q.request));
+        for request in queued {
+            self.send(Dest::Session(session), Message::Request(request));
         }
     }
 
@@ -267,17 +247,7 @@ impl Router {
             AuditEvent::SessionFailed,
             json!({ "session": session.to_string(), "server": server, "reason": reason, "queued": s.queued.len() }),
         );
-        for q in s.queued {
-            if let Origin::Agent { conn, original_id } = q.origin {
-                if self.agents.contains_key(&conn) {
-                    self.respond_error(
-                        Dest::Agent(conn),
-                        Some(original_id),
-                        unavailable(&server, reason),
-                    );
-                }
-            }
-        }
+        self.fail_session_requests(session, &server, reason);
         if close {
             self.out.push(Output::CloseSession { session });
         }

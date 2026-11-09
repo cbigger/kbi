@@ -198,6 +198,9 @@ pub enum AuditEvent {
     SessionClosed,
     ServerRequestRefused,
     ResponseDropped,
+    RequestDenied,
+    RequestCancelled,
+    NotificationDropped,
 }
 
 impl AuditEvent {
@@ -214,6 +217,9 @@ impl AuditEvent {
             AuditEvent::SessionClosed => "session-closed",
             AuditEvent::ServerRequestRefused => "server-request-refused",
             AuditEvent::ResponseDropped => "response-dropped",
+            AuditEvent::RequestDenied => "request-denied",
+            AuditEvent::RequestCancelled => "request-cancelled",
+            AuditEvent::NotificationDropped => "notification-dropped",
         }
     }
 }

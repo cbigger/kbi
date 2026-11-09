@@ -69,6 +69,26 @@ pub(super) struct AgentConn {
     pub held: Vec<Message>,
 }
 
+impl AgentConn {
+    fn permissions(&self) -> Option<&Permissions> {
+        self.permissions.as_ref()
+    }
+
+    /// Whether the agent may use `server`. Every agent has its own core-fs
+    /// (ADR-0003 d1); other servers need `kbi-server-<name>` or full access.
+    pub fn may_use(&self, server: &str) -> bool {
+        let Some(p) = self.permissions() else {
+            return false;
+        };
+        p.full_access || server == "core-fs" || p.servers.contains(server)
+    }
+
+    /// Whether the agent may use exec-gated tools (ADR-0003 d5, ADR-0010 d18).
+    pub fn has_exec(&self) -> bool {
+        self.permissions().is_some_and(|p| p.full_access || p.exec)
+    }
+}
+
 /// The capabilities the kernel advertises to agents. Only what is
 /// implemented (ADR-0018 d1); grows as Phase 1 adds handlers.
 pub fn advertised_capabilities() -> Value {
@@ -152,15 +172,17 @@ impl Router {
         }
         match message {
             Message::Request(req) => self.agent_request(conn, req),
-            Message::Notification(n) => {
-                if n.method == protocol::NOTIF_INITIALIZED {
+            Message::Notification(n) => match n.method.as_str() {
+                protocol::NOTIF_INITIALIZED => {
                     if let Some(agent) = self.agents.get_mut(&conn) {
                         if agent.state == AgentState::Initialized {
                             agent.state = AgentState::Ready;
                         }
                     }
                 }
-            }
+                protocol::NOTIF_CANCELLED => self.agent_cancelled(conn, n.params.as_ref()),
+                _ => {}
+            },
             Message::Response(resp) => {
                 // No requests are relayed to agents before Phase 11, so no
                 // response can match one (ADR-0007 d16).
@@ -193,7 +215,7 @@ impl Router {
                 }
                 self.respond(dest, req.id, initialize_result());
             }
-            method => {
+            _ => {
                 if state == AgentState::AwaitingInitialize {
                     self.respond_error(
                         dest,
@@ -201,7 +223,7 @@ impl Router {
                         RpcError::invalid_request("send initialize first"),
                     );
                 } else {
-                    self.respond_error(dest, Some(req.id), RpcError::method_not_found(method));
+                    self.route_agent_request(conn, req);
                 }
             }
         }
@@ -222,6 +244,7 @@ impl Router {
 
     pub(super) fn agent_closed(&mut self, conn: ConnId, reason: CloseReason) {
         if let Some(agent) = self.agents.remove(&conn) {
+            self.cancel_agent_requests(conn);
             self.audit(
                 AuditEvent::AgentClosed,
                 json!({ "conn": conn.to_string(), "uid": agent.peer.uid, "reason": format!("{reason:?}") }),

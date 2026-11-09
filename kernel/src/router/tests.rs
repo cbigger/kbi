@@ -665,3 +665,454 @@ fn targets_follow_the_socket_layout() {
     );
     assert_eq!(target_for("postgres", "alice"), installed("postgres"));
 }
+
+// ── step 3: routing, cancellation, progress, session loss ───────────────────
+
+const C2: ConnId = ConnId(2);
+
+fn routes(r: &mut Router) {
+    r.table
+        .insert_tool("postgres__query".into(), "postgres", "query");
+    r.table
+        .insert_tool("github__search".into(), "github", "search");
+    r.table
+        .insert_tool("core-fs__read_file".into(), "core-fs", "read_file");
+    r.table
+        .insert_tool("core-fs__write_file".into(), "core-fs", "write_file");
+}
+
+/// An initialized agent with the given permissions.
+fn agent_with(r: &mut Router, conn: ConnId, uid: u32, p: Permissions) {
+    r.handle(Input::AgentConnected {
+        conn,
+        peer: peer(uid),
+    });
+    r.handle(Input::PermissionsResolved {
+        conn,
+        permissions: p,
+    });
+    r.handle(Input::AgentMessage {
+        conn,
+        message: msg(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}})),
+    });
+}
+
+fn call(r: &mut Router, conn: ConnId, id: Value, tool: &str, params: Value) -> Vec<Output> {
+    let mut p = params;
+    p["name"] = json!(tool);
+    r.handle(Input::AgentMessage {
+        conn,
+        message: msg(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":p})),
+    })
+}
+
+fn opened(out: &[Output]) -> Option<(SessionId, SessionTarget)> {
+    out.iter().find_map(|o| match o {
+        Output::OpenSession { session, target } => Some((*session, target.clone())),
+        _ => None,
+    })
+}
+
+/// Connect and initialize a session; returns the outputs of the
+/// initialize response (the flushed requests).
+fn make_ready(r: &mut Router, s: SessionId) -> Vec<Output> {
+    let out = r.handle(Input::SessionConnected { session: s });
+    let id = init_id(&out, s);
+    r.handle(Input::SessionMessage {
+        session: s,
+        message: server_init_ok(id, "2025-11-25"),
+    })
+}
+
+/// The tools/call requests sent on a session.
+fn calls_on(out: &[Output], s: SessionId) -> Vec<Value> {
+    sent_to(out, Dest::Session(s))
+        .into_iter()
+        .filter(|m| m["method"] == "tools/call")
+        .collect()
+}
+
+/// An agent with access to postgres, one call in flight on a ready session.
+fn one_call_in_flight(r: &mut Router) -> (SessionId, Value) {
+    routes(r);
+    agent_with(r, C1, 1000, perms(&["postgres"]));
+    let out = call(
+        r,
+        C1,
+        json!("a1"),
+        "postgres__query",
+        json!({"arguments":{"sql":"select 1"},"_meta":{"progressToken":"tok"}}),
+    );
+    let (s, _) = opened(&out).unwrap();
+    let out = make_ready(r, s);
+    let sent = calls_on(&out, s);
+    assert_eq!(sent.len(), 1);
+    (s, sent[0].clone())
+}
+
+#[test]
+fn tool_call_is_routed_with_id_and_name_rewritten() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let out = call(
+        &mut r,
+        C1,
+        json!("a1"),
+        "postgres__query",
+        json!({"arguments":{"sql":"select 1"}}),
+    );
+    assert_eq!(opened(&out), Some((SessionId(1), installed("postgres"))));
+    assert!(
+        sent_to(&out, Dest::Agent(C1)).is_empty(),
+        "nothing answered yet"
+    );
+
+    let out = make_ready(&mut r, SessionId(1));
+    let sent = calls_on(&out, SessionId(1));
+    assert_eq!(sent.len(), 1);
+    let fwd = &sent[0];
+    assert_ne!(
+        fwd["id"],
+        json!("a1"),
+        "the agent's id never reaches the server"
+    );
+    assert_eq!(fwd["params"]["name"], "query");
+    assert_eq!(fwd["params"]["arguments"], json!({"sql":"select 1"}));
+
+    let out = r.handle(Input::SessionMessage {
+        session: SessionId(1),
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{"content":[{"type":"text","text":"1"}]}})),
+    });
+    assert_eq!(
+        sent_to(&out, Dest::Agent(C1)),
+        vec![json!({"jsonrpc":"2.0","id":"a1","result":{"content":[{"type":"text","text":"1"}]}})]
+    );
+    assert!(r.in_flight.is_empty() && r.agent_requests.is_empty());
+}
+
+#[test]
+fn unknown_tools_and_missing_names() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let out = call(&mut r, C1, json!(1), "postgres/query", json!({}));
+    let e = &sent_to(&out, Dest::Agent(C1))[0];
+    assert_eq!(e["error"]["code"], -32602);
+    assert!(opened(&out).is_none());
+    let out = r.handle(Input::AgentMessage {
+        conn: C1,
+        message: msg(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}})),
+    });
+    assert_eq!(sent_to(&out, Dest::Agent(C1))[0]["error"]["code"], -32602);
+}
+
+#[test]
+fn permissions_are_enforced_per_server_and_exec_gate() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+
+    // No kbi-server-github membership.
+    let out = call(&mut r, C1, json!(1), "github__search", json!({}));
+    assert_eq!(audits(&out), vec![AuditEvent::RequestDenied]);
+    assert_eq!(
+        sent_to(&out, Dest::Agent(C1))[0]["error"]["code"],
+        errors::PERMISSION_DENIED
+    );
+    assert!(opened(&out).is_none());
+
+    // Core-fs read tools need no group; write_file needs exec (ADR-0010 d18).
+    let out = call(&mut r, C1, json!(2), "core-fs__read_file", json!({}));
+    assert!(opened(&out).is_some());
+    let out = call(&mut r, C1, json!(3), "core-fs__write_file", json!({}));
+    assert_eq!(audits(&out), vec![AuditEvent::RequestDenied]);
+
+    let mut with_exec = perms(&[]);
+    with_exec.exec = true;
+    agent_with(&mut r, C2, 1001, with_exec);
+    let out = call(&mut r, C2, json!(4), "core-fs__write_file", json!({}));
+    assert!(audits(&out).iter().all(|e| *e != AuditEvent::RequestDenied));
+
+    // Root and same-UID peers have everything (ADR-0009 d10, ADR-0018 d16).
+    let mut root = Permissions {
+        username: Some("root".into()),
+        full_access: true,
+        ..Default::default()
+    };
+    root.exec = false;
+    agent_with(&mut r, ConnId(3), 0, root);
+    let out = call(&mut r, ConnId(3), json!(5), "github__search", json!({}));
+    assert!(opened(&out).is_some());
+    let out = call(
+        &mut r,
+        ConnId(3),
+        json!(6),
+        "core-fs__write_file",
+        json!({}),
+    );
+    assert!(audits(&out).iter().all(|e| *e != AuditEvent::RequestDenied));
+}
+
+#[test]
+fn core_fs_routes_to_the_agents_own_instance() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&[]));
+    let out = call(&mut r, C1, json!(1), "core-fs__read_file", json!({}));
+    assert_eq!(
+        opened(&out).unwrap().1,
+        SessionTarget::PerAgent {
+            server: "core-fs".into(),
+            user: "alice".into()
+        }
+    );
+}
+
+#[test]
+fn duplicate_in_progress_ids_are_refused() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    call(&mut r, C1, json!(7), "postgres__query", json!({}));
+    let out = call(&mut r, C1, json!(7), "postgres__query", json!({}));
+    assert_eq!(sent_to(&out, Dest::Agent(C1))[0]["error"]["code"], -32600);
+    // Another connection may use the same id.
+    agent_with(&mut r, C2, 1000, perms(&["postgres"]));
+    let out = call(&mut r, C2, json!(7), "postgres__query", json!({}));
+    assert!(sent_to(&out, Dest::Agent(C2)).is_empty());
+}
+
+#[test]
+fn sessions_are_shared_per_account_not_per_connection() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    agent_with(&mut r, C2, 1000, perms(&["postgres"]));
+    agent_with(&mut r, ConnId(3), 1001, perms(&["postgres"]));
+    let a = opened(&call(&mut r, C1, json!(1), "postgres__query", json!({})))
+        .unwrap()
+        .0;
+    // Same account: the existing session, no new OpenSession.
+    assert!(opened(&call(&mut r, C2, json!(1), "postgres__query", json!({}))).is_none());
+    // Another account: its own session (ADR-0007 d1).
+    let b = opened(&call(
+        &mut r,
+        ConnId(3),
+        json!(1),
+        "postgres__query",
+        json!({}),
+    ))
+    .unwrap()
+    .0;
+    assert_ne!(a, b);
+    // Both of the first account's calls go out on its session, each answered to its own connection.
+    let out = make_ready(&mut r, a);
+    let sent = calls_on(&out, a);
+    assert_eq!(sent.len(), 2);
+    for (fwd, conn) in sent.iter().zip([C1, C2]) {
+        let out = r.handle(Input::SessionMessage {
+            session: a,
+            message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+        });
+        assert_eq!(sent_to(&out, Dest::Agent(conn))[0]["id"], 1);
+    }
+}
+
+#[test]
+fn responses_are_accepted_only_from_the_owning_session() {
+    let mut r = router();
+    let (s, fwd) = one_call_in_flight(&mut r);
+    // Another account's session tries to answer the first account's request.
+    agent_with(&mut r, C2, 1001, perms(&["postgres"]));
+    let other = opened(&call(&mut r, C2, json!(9), "postgres__query", json!({})))
+        .unwrap()
+        .0;
+    make_ready(&mut r, other);
+    let out = r.handle(Input::SessionMessage {
+        session: other,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{"forged":true}})),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::ResponseDropped]);
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+    // The real response still gets through afterwards.
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+    });
+    assert_eq!(sent_to(&out, Dest::Agent(C1))[0]["id"], "a1");
+
+    // Null-id and unknown-id responses are dropped and audited.
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+        ),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::ResponseDropped]);
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::ResponseDropped]);
+}
+
+#[test]
+fn cancelling_a_queued_request_never_sends_it() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let s = opened(&call(&mut r, C1, json!("a1"), "postgres__query", json!({})))
+        .unwrap()
+        .0;
+    let out = r.handle(Input::AgentMessage {
+        conn: C1,
+        message: msg(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a1"}}),
+        ),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::RequestCancelled]);
+    assert!(sent_to(&out, Dest::Session(s)).is_empty());
+    let out = make_ready(&mut r, s);
+    assert!(calls_on(&out, s).is_empty());
+    assert!(r.in_flight.is_empty());
+}
+
+#[test]
+fn cancelling_a_sent_request_tells_the_server_and_ignores_the_reply() {
+    let mut r = router();
+    let (s, fwd) = one_call_in_flight(&mut r);
+    let out = r.handle(Input::AgentMessage { conn: C1, message: msg(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a1","reason":"user stopped"}})) });
+    let to_server = sent_to(&out, Dest::Session(s));
+    assert_eq!(
+        to_server,
+        vec![
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":fwd["id"],"reason":"user stopped"}})
+        ]
+    );
+    // A late response is ignored without noise.
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+    });
+    assert!(out.is_empty());
+    assert!(r.in_flight.is_empty());
+    // Cancelling an unknown id does nothing.
+    let out = r.handle(Input::AgentMessage { conn: C1, message: msg(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"zzz"}})) });
+    assert!(out.is_empty());
+}
+
+#[test]
+fn progress_is_mapped_and_owned_by_the_session() {
+    let mut r = router();
+    let (s, fwd) = one_call_in_flight(&mut r);
+    let kernel_token = fwd["params"]["_meta"]["progressToken"].clone();
+    assert_ne!(kernel_token, json!("tok"), "the agent's token is replaced");
+
+    let out = r.handle(Input::SessionMessage { session: s, message: msg(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":kernel_token,"progress":5,"total":10}})) });
+    assert_eq!(
+        sent_to(&out, Dest::Agent(C1)),
+        vec![
+            json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok","progress":5,"total":10}})
+        ]
+    );
+
+    // The same token from another session is not that session's to use.
+    agent_with(&mut r, C2, 1001, perms(&["postgres"]));
+    let other = opened(&call(&mut r, C2, json!(1), "postgres__query", json!({})))
+        .unwrap()
+        .0;
+    let out = r.handle(Input::SessionMessage { session: other, message: msg(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":kernel_token,"progress":6}})) });
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+
+    // Unknown tokens are dropped too.
+    let out = r.handle(Input::SessionMessage { session: s, message: msg(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"kbi-p999","progress":1}})) });
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
+
+    // After the response, the token is no longer valid.
+    r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+    });
+    let out = r.handle(Input::SessionMessage { session: s, message: msg(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":kernel_token,"progress":9}})) });
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
+}
+
+#[test]
+fn integer_progress_tokens_are_restored() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let s = opened(&call(
+        &mut r,
+        C1,
+        json!(1),
+        "postgres__query",
+        json!({"_meta":{"progressToken":42}}),
+    ))
+    .unwrap()
+    .0;
+    let fwd = calls_on(&make_ready(&mut r, s), s)[0].clone();
+    let out = r.handle(Input::SessionMessage { session: s, message: msg(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":fwd["params"]["_meta"]["progressToken"],"progress":1}})) });
+    assert_eq!(
+        sent_to(&out, Dest::Agent(C1))[0]["params"]["progressToken"],
+        42
+    );
+}
+
+#[test]
+fn session_loss_fails_only_that_sessions_requests() {
+    let mut r = router();
+    let (s, _) = one_call_in_flight(&mut r);
+    agent_with(&mut r, C2, 1001, perms(&["postgres"]));
+    let other = opened(&call(&mut r, C2, json!("b1"), "postgres__query", json!({})))
+        .unwrap()
+        .0;
+    make_ready(&mut r, other);
+
+    let out = r.handle(Input::SessionClosed {
+        session: s,
+        reason: CloseReason::Eof,
+    });
+    let e = &sent_to(&out, Dest::Agent(C1))[0];
+    assert_eq!(e["id"], "a1");
+    assert_eq!(e["error"]["message"], "server postgres is unavailable");
+    assert!(
+        sent_to(&out, Dest::Agent(C2)).is_empty(),
+        "the other session is unaffected"
+    );
+    assert_eq!(r.in_flight.len(), 1);
+}
+
+#[test]
+fn agent_disconnect_cancels_its_requests() {
+    let mut r = router();
+    let (s, fwd) = one_call_in_flight(&mut r);
+    let out = r.handle(Input::AgentClosed {
+        conn: C1,
+        reason: CloseReason::Eof,
+    });
+    let to_server = sent_to(&out, Dest::Session(s));
+    assert_eq!(to_server[0]["method"], "notifications/cancelled");
+    assert_eq!(to_server[0]["params"]["requestId"], fwd["id"]);
+    // The eventual response goes nowhere.
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(json!({"jsonrpc":"2.0","id":fwd["id"],"result":{}})),
+    });
+    assert!(out.is_empty());
+}
+
+#[test]
+fn server_cancellations_without_a_request_are_dropped() {
+    let mut r = router();
+    let (s, _) = one_call_in_flight(&mut r);
+    let out = r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}),
+        ),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
+}
