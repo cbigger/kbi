@@ -6,7 +6,7 @@
 
 use crate::boot::sequence::SamplingProfile;
 use crate::jsonrpc::types::RequestId;
-use crate::router::id_map::IdMap;
+use crate::old_router::id_map::IdMap;
 
 use super::SamplingReject;
 

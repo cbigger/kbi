@@ -19,7 +19,7 @@ impl std::fmt::Display for RequestId {
 }
 
 /// A parsed JSON-RPC 2.0 message — one of the four possible shapes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Request(Request),
     Response(Response),
@@ -27,7 +27,7 @@ pub enum Message {
 }
 
 /// JSON-RPC 2.0 request: has both `id` and `method`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub jsonrpc: String,
     pub id: RequestId,
@@ -41,7 +41,7 @@ pub struct Request {
 /// The ID is `None` for error responses to input whose ID could not be
 /// determined; it is then serialized as `"id": null`, as JSON-RPC requires
 /// (ADR-0018 d6).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub jsonrpc: String,
     pub id: Option<RequestId>,
@@ -52,7 +52,7 @@ pub struct Response {
 }
 
 /// JSON-RPC 2.0 notification: has `method` but no `id`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notification {
     pub jsonrpc: String,
     pub method: String,
@@ -61,7 +61,7 @@ pub struct Notification {
 }
 
 /// JSON-RPC 2.0 error object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpcError {
     pub code: i64,
     pub message: String,

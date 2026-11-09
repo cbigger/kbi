@@ -7,8 +7,8 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 use crate::config::KernelConfig;
-use crate::router::id_map::IdMap;
-use crate::router::table::RoutingTable;
+use crate::old_router::id_map::IdMap;
+use crate::old_router::table::RoutingTable;
 use crate::sessions::lifecycle::{self, ConnectResult};
 use crate::sessions::ServerSession;
 use crate::socket::stream::{FramedReader, FramedWriter};

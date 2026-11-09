@@ -2,7 +2,7 @@ use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::jsonrpc::types::{Message, Notification, RequestId};
-use crate::router::id_map::IdMap;
+use crate::old_router::id_map::IdMap;
 use crate::socket::stream::FramedWriter;
 
 /// Handle an agent's `notifications/cancelled` — propagate to the target server.

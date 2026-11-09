@@ -1,6 +1,167 @@
-pub mod aggregator;
-pub mod dispatch;
-pub mod id_map;
-pub mod meta_tools;
-pub mod namespace;
-pub mod table;
+//! The router: the single owner of kernel state (ADR-0017 d1).
+//!
+//! [`Router::handle`] takes one [`Input`] and returns the [`Output`]s it
+//! decided on. It never performs I/O, never waits, and never reads the clock;
+//! the driver carries out the outputs and feeds results back as inputs. All
+//! security logic is therefore testable by feeding inputs and checking
+//! outputs (ADR-0017 d6).
+
+mod agent;
+mod session;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::config::KernelConfig;
+use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
+
+use agent::AgentConn;
+use session::Session;
+pub use types::*;
+
+/// The MCP revision the kernel supports, on both sides (ADR-0018 d14, d15).
+pub const PROTOCOL_VERSION: &str = crate::mcp::protocol::MCP_PROTOCOL_VERSION;
+
+/// Router settings taken from kernel.toml.
+#[derive(Debug, Clone)]
+pub struct RouterSettings {
+    pub connect_timeout: Duration,
+}
+
+impl From<&KernelConfig> for RouterSettings {
+    fn from(c: &KernelConfig) -> Self {
+        RouterSettings {
+            connect_timeout: Duration::from_secs(c.connection.connect_timeout_secs),
+        }
+    }
+}
+
+impl Default for RouterSettings {
+    fn default() -> Self {
+        RouterSettings::from(&KernelConfig::default())
+    }
+}
+
+pub struct Router {
+    settings: RouterSettings,
+    out: Vec<Output>,
+    agents: BTreeMap<ConnId, AgentConn>,
+    sessions: BTreeMap<SessionId, Session>,
+    session_index: HashMap<(SessionOwner, SessionTarget), SessionId>,
+    next_session: u64,
+    next_request: i64,
+}
+
+impl Router {
+    pub fn new(settings: RouterSettings) -> Self {
+        Router {
+            settings,
+            out: Vec::new(),
+            agents: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            session_index: HashMap::new(),
+            next_session: 1,
+            next_request: 1,
+        }
+    }
+
+    /// Process one input and return the outputs it produced, in order.
+    pub fn handle(&mut self, input: Input) -> Vec<Output> {
+        match input {
+            Input::AgentConnected { conn, peer } => self.agent_connected(conn, peer),
+            Input::PermissionsResolved { conn, permissions } => {
+                self.permissions_resolved(conn, permissions)
+            }
+            Input::PermissionsFailed { conn, reason } => self.permissions_failed(conn, reason),
+            Input::AgentMessage { conn, message } => self.agent_message(conn, message),
+            Input::AgentMalformed { conn, error } => self.agent_malformed(conn, error),
+            Input::AgentClosed { conn, reason } => self.agent_closed(conn, reason),
+            Input::SessionConnected { session } => self.session_connected(session),
+            Input::SessionConnectFailed { session, reason } => {
+                self.session_failed(session, &format!("connect failed: {reason}"), false)
+            }
+            Input::SessionMessage { session, message } => self.session_message(session, message),
+            Input::SessionMalformed { session, error } => self.session_malformed(session, error),
+            Input::SessionClosed { session, reason } => self.session_closed(session, reason),
+            Input::TimerFired { timer } => self.timer_fired(timer),
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    // ── output helpers ──────────────────────────────────────────────────────
+
+    fn send(&mut self, dest: Dest, message: Message) {
+        self.out.push(Output::Send { dest, message });
+    }
+
+    fn respond(&mut self, dest: Dest, id: RequestId, result: Value) {
+        self.send(dest, Message::Response(Response::success(id, result)));
+    }
+
+    fn respond_error(&mut self, dest: Dest, id: Option<RequestId>, error: RpcError) {
+        self.send(dest, Message::Response(Response::error_for(id, error)));
+    }
+
+    fn notify(&mut self, dest: Dest, method: &str, params: Option<Value>) {
+        self.send(
+            dest,
+            Message::Notification(Notification::new(method, params)),
+        );
+    }
+
+    fn request(&mut self, dest: Dest, id: RequestId, method: &str, params: Option<Value>) {
+        self.send(dest, Message::Request(Request::new(id, method, params)));
+    }
+
+    fn audit(&mut self, event: AuditEvent, detail: Value) {
+        self.out.push(Output::Audit(AuditRecord { event, detail }));
+    }
+
+    /// A fresh ID for a request the kernel sends to a server.
+    fn next_request_id(&mut self) -> RequestId {
+        let id = self.next_request;
+        self.next_request += 1;
+        RequestId::Number(id)
+    }
+
+    fn timer_fired(&mut self, timer: TimerId) {
+        match timer {
+            TimerId::Connect(session) => self.connect_timeout(session),
+        }
+    }
+}
+
+/// Where a server lives (ADR-0011 d1). Core-fs is per agent; other shipped
+/// names are system servers; everything else is an installed shared server.
+/// Per-agent packages (ADR-0020) are added in Phase 9.
+pub fn target_for(server: &str, user: &str) -> SessionTarget {
+    if server == "core-fs" {
+        SessionTarget::PerAgent {
+            server: server.to_string(),
+            user: user.to_string(),
+        }
+    } else if kbi_names::is_shipped_server_name(server) {
+        SessionTarget::System {
+            server: server.to_string(),
+        }
+    } else {
+        SessionTarget::Installed {
+            server: server.to_string(),
+        }
+    }
+}
+
+/// The error sent to an agent whose request cannot reach its server.
+fn unavailable(server: &str, reason: &str) -> RpcError {
+    RpcError {
+        code: -32603,
+        message: format!("server {server} is unavailable"),
+        data: Some(json!(reason)),
+    }
+}

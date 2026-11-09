@@ -5,8 +5,8 @@ use tracing::{debug, info, warn};
 
 use crate::jsonrpc::types::{Message, Notification, Request};
 use crate::mcp::protocol;
-use crate::router::id_map::IdMap;
-use crate::router::table::RoutingTable;
+use crate::old_router::id_map::IdMap;
+use crate::old_router::table::RoutingTable;
 use crate::sessions::{AgentSession, ServerSession};
 use crate::socket::stream::FramedWriter;
 

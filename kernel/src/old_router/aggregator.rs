@@ -138,7 +138,7 @@ pub fn aggregate_prompts_for_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::table::RoutingTable;
+    use crate::old_router::table::RoutingTable;
     use serde_json::json;
 
     fn make_table() -> RoutingTable {

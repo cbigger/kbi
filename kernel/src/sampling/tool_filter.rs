@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use crate::router::table::RoutingTable;
+use crate::old_router::table::RoutingTable;
 
 /// Filter the `tools` array in a sampling request's params in place.
 ///

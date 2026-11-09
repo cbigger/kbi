@@ -2,7 +2,7 @@ use serde_json::json;
 use tracing::{debug, warn};
 
 use crate::jsonrpc::types::{Message, Notification};
-use crate::router::id_map::IdMap;
+use crate::old_router::id_map::IdMap;
 use crate::socket::stream::FramedWriter;
 
 /// Handle a server's `notifications/progress` — map the progress token and forward

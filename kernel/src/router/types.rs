@@ -1,0 +1,219 @@
+//! The router's vocabulary: identifiers, inputs and outputs.
+//!
+//! The router does no I/O (ADR-0017 d1, d3). Everything that happens reaches
+//! it as an [`Input`], and everything it decides leaves as an [`Output`] for
+//! the driver to carry out.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::jsonrpc::parser::ParseError;
+use crate::jsonrpc::types::Message;
+
+/// An agent's connection to `kernel.sock`. Several connections may belong to
+/// the same agent (ADR-0014 d6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConnId(pub u64);
+
+/// A kernel connection to a server: one MCP session (ADR-0007 d1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(pub u64);
+
+impl std::fmt::Display for ConnId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "c{}", self.0)
+    }
+}
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "s{}", self.0)
+    }
+}
+
+/// Credentials of an agent connection's peer (SO_PEERCRED).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerInfo {
+    pub uid: u32,
+    pub gid: u32,
+    pub pid: i32,
+}
+
+/// What an agent may use, as resolved by the driver from the account's groups
+/// (ADR-0009 d9, d10; ADR-0018 d16).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Permissions {
+    /// The account's username, if it has one.
+    pub username: Option<String>,
+    /// Servers granted through `kbi-server-<name>` memberships.
+    pub servers: BTreeSet<String>,
+    /// Member of `kbi-exec`.
+    pub exec: bool,
+    /// Root, or the kernel's own UID: every server and every gated tool.
+    pub full_access: bool,
+}
+
+/// Who a session works for. Sessions are keyed by (owner, target), so all
+/// connections from one account share its sessions (ADR-0014 d6).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SessionOwner {
+    /// An agent account, by UID.
+    Agent(u32),
+    /// The kernel itself: listings and health only, no client capabilities
+    /// (ADR-0007 d8, ADR-0015 d9).
+    Control,
+}
+
+/// Where a session connects. The driver maps this to a socket path
+/// (ADR-0011 d1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SessionTarget {
+    /// A shipped system server: `/run/kbi/system/<server>.sock`.
+    System { server: String },
+    /// An installed shared server: `/run/kbi/servers/<server>.sock`.
+    Installed { server: String },
+    /// A per-agent service: `/run/kbi/agents/<user>/<server>.sock`.
+    PerAgent { server: String, user: String },
+}
+
+impl SessionTarget {
+    pub fn server(&self) -> &str {
+        match self {
+            SessionTarget::System { server }
+            | SessionTarget::Installed { server }
+            | SessionTarget::PerAgent { server, .. } => server,
+        }
+    }
+}
+
+/// Timers the router asks the driver to run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TimerId {
+    /// The session must be ready before this fires.
+    Connect(SessionId),
+}
+
+/// Something that happened, delivered to the router.
+#[derive(Debug)]
+pub enum Input {
+    /// An agent connected to `kernel.sock`.
+    AgentConnected { conn: ConnId, peer: PeerInfo },
+    /// The driver finished resolving an agent's permissions.
+    PermissionsResolved {
+        conn: ConnId,
+        permissions: Permissions,
+    },
+    /// The driver could not resolve an agent's permissions.
+    PermissionsFailed { conn: ConnId, reason: String },
+    /// A message arrived from an agent connection.
+    AgentMessage { conn: ConnId, message: Message },
+    /// An agent connection sent input that is not a valid message.
+    AgentMalformed { conn: ConnId, error: ParseError },
+    /// An agent connection closed.
+    AgentClosed { conn: ConnId, reason: CloseReason },
+    /// A session's socket is connected.
+    SessionConnected { session: SessionId },
+    /// A session's socket could not be connected.
+    SessionConnectFailed { session: SessionId, reason: String },
+    /// A message arrived from a server session.
+    SessionMessage {
+        session: SessionId,
+        message: Message,
+    },
+    /// A server session sent input that is not a valid message.
+    SessionMalformed {
+        session: SessionId,
+        error: ParseError,
+    },
+    /// A server session closed.
+    SessionClosed {
+        session: SessionId,
+        reason: CloseReason,
+    },
+    /// A timer the router started has fired.
+    TimerFired { timer: TimerId },
+}
+
+/// Why a connection or session ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The peer closed it, or an I/O error occurred.
+    Eof,
+    /// Its outgoing queue was full: the peer stopped reading (ADR-0017 d3).
+    QueueFull,
+    /// The router asked for it to be closed.
+    Requested,
+}
+
+/// Where a message goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dest {
+    Agent(ConnId),
+    Session(SessionId),
+}
+
+/// Something the router decided, for the driver to carry out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// Queue a message for a connection or session.
+    Send { dest: Dest, message: Message },
+    /// Resolve an agent's permissions from its account (off the router;
+    /// ADR-0017 d4).
+    ResolvePermissions { conn: ConnId, uid: u32 },
+    /// Connect a new session.
+    OpenSession {
+        session: SessionId,
+        target: SessionTarget,
+    },
+    /// Close a server session.
+    CloseSession { session: SessionId },
+    /// Close an agent connection.
+    CloseAgent { conn: ConnId },
+    /// Start a timer.
+    StartTimer { timer: TimerId, after: Duration },
+    /// Record a security decision, in order (ADR-0017 d5).
+    Audit(AuditRecord),
+}
+
+/// One audit record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditRecord {
+    pub event: AuditEvent,
+    /// Event-specific fields.
+    pub detail: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditEvent {
+    AgentConnected,
+    AgentRefused,
+    AgentClosed,
+    MalformedInput,
+    SessionOpened,
+    SessionReady,
+    SessionRefused,
+    SessionFailed,
+    SessionClosed,
+    ServerRequestRefused,
+    ResponseDropped,
+}
+
+impl AuditEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AuditEvent::AgentConnected => "agent-connected",
+            AuditEvent::AgentRefused => "agent-refused",
+            AuditEvent::AgentClosed => "agent-closed",
+            AuditEvent::MalformedInput => "malformed-input",
+            AuditEvent::SessionOpened => "session-opened",
+            AuditEvent::SessionReady => "session-ready",
+            AuditEvent::SessionRefused => "session-refused",
+            AuditEvent::SessionFailed => "session-failed",
+            AuditEvent::SessionClosed => "session-closed",
+            AuditEvent::ServerRequestRefused => "server-request-refused",
+            AuditEvent::ResponseDropped => "response-dropped",
+        }
+    }
+}

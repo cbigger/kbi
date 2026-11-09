@@ -6,8 +6,8 @@ use tracing::info;
 
 use crate::jsonrpc::types::RequestId;
 use crate::mcp::{handshake, protocol};
-use crate::router::id_map::{IdMap, PendingRequest};
-use crate::router::table::RoutingTable;
+use crate::old_router::id_map::{IdMap, PendingRequest};
+use crate::old_router::table::RoutingTable;
 use crate::socket::stream::{FramedReader, FramedWriter};
 
 use super::server_session::ServerSession;

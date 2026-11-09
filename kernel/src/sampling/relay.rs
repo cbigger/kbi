@@ -16,8 +16,8 @@ use tracing::{debug, info, warn};
 use crate::boot::sequence::SamplingProfile;
 use crate::jsonrpc::types::{Message, Request, RequestId, Response, RpcError};
 use crate::mcp::protocol;
-use crate::router::id_map::IdMap;
-use crate::router::table::RoutingTable;
+use crate::old_router::id_map::IdMap;
+use crate::old_router::table::RoutingTable;
 use crate::sessions::AgentSession;
 use crate::socket::stream::FramedWriter;
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::boot::sequence::TierConfig;
-use crate::router::table::RoutingTable;
+use crate::old_router::table::RoutingTable;
 
 /// Capabilities the kernel advertises to agents (as an MCP server).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,7 +175,7 @@ pub fn generate_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::table::RoutingTable;
+    use crate::old_router::table::RoutingTable;
     use serde_json::json;
 
     #[test]
