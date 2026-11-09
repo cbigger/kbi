@@ -74,26 +74,25 @@ pub(crate) struct Kernel {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Load configuration first (errors go to stderr naturally).
-    let config = match std::env::args().nth(1) {
-        Some(path) => KernelConfig::load(Path::new(&path))
-            .with_context(|| format!("loading config from {path}"))?,
-        None => KernelConfig::load_or_default()?,
-    };
+    let config_path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| config::DEFAULT_PATH.to_string());
+    let (config, config_warnings) = KernelConfig::load(Path::new(&config_path))
+        .with_context(|| format!("loading config from {config_path}"))?;
 
     // Initialize tracing with journald support when running under systemd.
     systemd::journal::init_logging(&config.kernel.log_level);
 
     info!("kbi-kernel starting");
-    info!(
-        agent_socket = %config.kernel.agent_socket,
-        server_socket_dir = %config.kernel.server_socket_dir,
-        "configuration loaded"
-    );
+    for w in &config_warnings {
+        warn!(config = %config_path, "{w}");
+    }
+    info!(config = %config_path, "configuration loaded");
 
     // Notify systemd: not ready yet (boot sequence step 4).
     systemd::notify::notify_booting();
 
-    let routing_table = RoutingTable::new(config.routing.namespace_separator.clone());
+    let routing_table = RoutingTable::new(config.separator().to_string());
     let id_map = IdMap::new();
 
     // Boot sequence: connect to each system server and perform MCP handshake.
@@ -135,13 +134,13 @@ async fn main() -> Result<()> {
 
     // Load sampling profiles (arch doc step 10) and index them by server name.
     let sampling_profiles: HashMap<String, SamplingProfile> =
-        boot::load_sampling_profiles(Path::new("/etc/kbi/sampling"))
+        boot::load_sampling_profiles(&config.paths.sampling_profiles)
             .into_iter()
             .map(|p| (p.server.clone(), p))
             .collect();
 
     // Load tier config (arch doc step 11).
-    let tier_config = boot::load_tier_config(Path::new("/etc/kbi/tiers.yaml"));
+    let tier_config = boot::load_tier_config(&config.paths.tiers);
 
     // Store loaded configs in kernel state.
     {
@@ -151,7 +150,7 @@ async fn main() -> Result<()> {
     }
 
     // Connect to D-Bus for systemd integration (graceful failure).
-    let systemd_client = match systemd::SystemdClient::connect(&config.systemd.unit_prefix).await {
+    let systemd_client = match systemd::SystemdClient::connect("kbi-mcp-").await {
         Ok(client) => {
             // Subscribe to Manager signals so we can receive unit events.
             if let Err(e) = client.subscribe().await {
@@ -202,7 +201,7 @@ async fn main() -> Result<()> {
     systemd::notify::notify_ready();
 
     // Bind the agent listener socket (with socket activation support).
-    let listener = socket::listener::bind_agent_listener(&config.kernel.agent_socket).await?;
+    let listener = socket::listener::bind_agent_listener(kbi_names::derived::KERNEL_SOCKET).await?;
 
     info!("accepting agent connections");
 
@@ -273,11 +272,15 @@ async fn handle_server_messages(
         match msg {
             Message::Response(resp) => {
                 let mut k = kernel.lock().await;
-                if let Some(pending) = k.id_map.remove(&resp.id) {
+                let Some(resp_id) = resp.id.clone() else {
+                    warn!(server = %server_name, "dropping null-id response from server");
+                    continue;
+                };
+                if let Some(pending) = k.id_map.remove(&resp_id) {
                     match pending.agent_id {
                         Some(agent_id) => {
                             let response = Response {
-                                id: pending.original_id,
+                                id: Some(pending.original_id),
                                 ..resp
                             };
                             if let Some(writer) = k.agent_writers.get_mut(&agent_id) {
@@ -327,7 +330,7 @@ async fn handle_server_messages(
                 } else {
                     warn!(
                         server = %server_name,
-                        id = %resp.id,
+                        id = %resp_id,
                         "received response for unknown request ID"
                     );
                 }

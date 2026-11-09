@@ -72,7 +72,9 @@ pub async fn connect_server(
         .context("server closed before tools/list response")?;
 
     let tools = match tools_response {
-        crate::jsonrpc::types::Message::Response(resp) if resp.id == tools_request_id => {
+        crate::jsonrpc::types::Message::Response(resp)
+            if resp.id.as_ref() == Some(&tools_request_id) =>
+        {
             if let Some(err) = resp.error {
                 tracing::warn!(
                     server = %server_name,

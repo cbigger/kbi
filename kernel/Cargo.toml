@@ -24,6 +24,7 @@ sd-notify = { workspace = true }
 zbus = { workspace = true }
 tracing-journald = { workspace = true }
 libc = { workspace = true }
+kbi-names = { workspace = true }
 futures-lite = { workspace = true }
 serde_yaml = { workspace = true }
 

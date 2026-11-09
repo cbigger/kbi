@@ -9,24 +9,30 @@
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Separator between server and tool or prompt name.
+/// Default separator between server and tool or prompt name (ADR-0004 d6).
 pub const SEPARATOR: &str = "__";
 /// Default wire-name budget (ADR-0013 d8).
 pub const DEFAULT_MAX_WIRE_NAME: usize = 64;
-/// Smallest budget the kernel accepts: room for the longest server name and the
-/// 12-character collision hash (ADR-0013 d8 as amended by ADR-0022 d8).
-pub const MIN_WIRE_NAME: usize = 34;
 /// Hash length for mapped names.
 pub const HASH_LEN: usize = 6;
 /// Hash length used when a mapped name collides (ADR-0013 d5).
 pub const COLLISION_HASH_LEN: usize = 12;
+/// Smallest budget accepted with the default separator: room for the longest
+/// server name and the 12-character collision hash (ADR-0013 d8 as amended by
+/// ADR-0022 d8). See [`min_wire_name`] for other separators.
+pub const MIN_WIRE_NAME: usize = crate::SERVER_NAME_MAX + SEPARATOR.len() + COLLISION_HASH_LEN;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum WireError {
-    #[error("wire-name budget {max} is below the minimum {MIN_WIRE_NAME}")]
-    BudgetTooSmall { max: usize },
+    #[error("wire-name budget {max} is below the minimum {min}")]
+    BudgetTooSmall { max: usize, min: usize },
     #[error("a mapped name for server {server:?} cannot fit a budget of {max}")]
     DoesNotFit { server: String, max: usize },
+    #[error("invalid separator {separator:?}: {reason}")]
+    InvalidSeparator {
+        separator: String,
+        reason: &'static str,
+    },
 }
 
 /// Whether `c` may appear in a wire name.
@@ -34,11 +40,144 @@ fn is_wire_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
-/// Whether `original` passes through unchanged under `server` and `max`.
-pub fn passes_through(server: &str, original: &str, max: usize) -> bool {
-    !original.is_empty()
-        && original.chars().all(is_wire_char)
-        && server.len() + SEPARATOR.len() + original.len() <= max
+/// Whether `c` may appear in a server name (ADR-0004 d2).
+fn is_server_name_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+}
+
+/// Check a separator (ADR-0004 d6): wire characters only, and at least one
+/// character that cannot appear in a server name, so that the server part of a
+/// wire name is unambiguous.
+pub fn validate_separator(separator: &str) -> Result<(), WireError> {
+    let invalid = |reason| {
+        Err(WireError::InvalidSeparator {
+            separator: separator.to_string(),
+            reason,
+        })
+    };
+    if separator.is_empty() {
+        return invalid("must not be empty");
+    }
+    if !separator.chars().all(is_wire_char) {
+        return invalid("may use only letters, digits, '_' and '-'");
+    }
+    if separator.chars().all(is_server_name_char) {
+        return invalid(
+            "must contain a character that cannot appear in a server name, such as '_'",
+        );
+    }
+    Ok(())
+}
+
+/// The smallest budget that fits every server name with `separator` and the
+/// collision hash.
+pub fn min_wire_name(separator: &str) -> usize {
+    crate::SERVER_NAME_MAX + separator.len() + COLLISION_HASH_LEN
+}
+
+/// A validated separator and budget, as configured in kernel.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireFormat {
+    separator: String,
+    max: usize,
+}
+
+impl Default for WireFormat {
+    fn default() -> Self {
+        WireFormat {
+            separator: SEPARATOR.to_string(),
+            max: DEFAULT_MAX_WIRE_NAME,
+        }
+    }
+}
+
+impl WireFormat {
+    pub fn new(separator: impl Into<String>, max: usize) -> Result<Self, WireError> {
+        let separator = separator.into();
+        validate_separator(&separator)?;
+        let min = min_wire_name(&separator);
+        if max < min {
+            return Err(WireError::BudgetTooSmall { max, min });
+        }
+        Ok(WireFormat { separator, max })
+    }
+
+    pub fn separator(&self) -> &str {
+        &self.separator
+    }
+
+    pub fn max(&self) -> usize {
+        self.max
+    }
+
+    /// Whether `original` passes through unchanged.
+    pub fn passes_through(&self, server: &str, original: &str) -> bool {
+        !original.is_empty()
+            && original.chars().all(is_wire_char)
+            && server.len() + self.separator.len() + original.len() <= self.max
+    }
+
+    /// Wire name with the default hash length.
+    pub fn name(&self, server: &str, original: &str) -> Result<String, WireError> {
+        self.name_with_hash(server, original, HASH_LEN)
+    }
+
+    /// Wire name with an explicit hash length, used for the collision
+    /// fallback. Names that pass through are unchanged whatever `hash_len` is.
+    pub fn name_with_hash(
+        &self,
+        server: &str,
+        original: &str,
+        hash_len: usize,
+    ) -> Result<String, WireError> {
+        if self.passes_through(server, original) {
+            return Ok(format!("{server}{}{original}", self.separator));
+        }
+        self.mapped(server, original, hash_len)
+    }
+
+    /// The mapped form, ignoring the pass-through rule. Used for collisions
+    /// where a name that would pass through must be distinguished (ADR-0013 d5).
+    pub fn mapped(
+        &self,
+        server: &str,
+        original: &str,
+        hash_len: usize,
+    ) -> Result<String, WireError> {
+        let sep = &self.separator;
+        let hash = hash_prefix(original, hash_len);
+        let readable: String = original
+            .chars()
+            .map(|c| if is_wire_char(c) { c } else { '_' })
+            .collect();
+
+        let prefix_len = server.len() + sep.len();
+        if prefix_len + hash.len() > self.max {
+            return Err(WireError::DoesNotFit {
+                server: server.to_string(),
+                max: self.max,
+            });
+        }
+        // Room for "<readable>_" before the hash.
+        let room = self.max - prefix_len - hash.len();
+        if readable.is_empty() || room < 2 {
+            // Empty name, or no room for a readable part: the hash alone.
+            return Ok(format!("{server}{sep}{hash}"));
+        }
+        let keep = readable.len().min(room - 1);
+        Ok(format!("{server}{sep}{}_{hash}", &readable[..keep]))
+    }
+
+    /// Fallback split on the first separator, used only when the routing
+    /// table has no entry (ADR-0013 d10).
+    pub fn split_fallback<'a>(&self, wire: &'a str) -> Option<(&'a str, &'a str)> {
+        wire.split_once(self.separator.as_str())
+    }
+}
+
+/// The default-separator format with budget `max`, or `BudgetTooSmall`.
+fn default_format(max: usize) -> Result<WireFormat, WireError> {
+    WireFormat::new(SEPARATOR, max)
 }
 
 /// The first `len` lowercase hex characters of SHA-256 of `original`.
@@ -52,57 +191,42 @@ fn hash_prefix(original: &str, len: usize) -> String {
     hex
 }
 
-/// Wire name for a tool or prompt with the default hash length.
-pub fn wire_name(server: &str, original: &str, max: usize) -> Result<String, WireError> {
-    wire_name_with_hash(server, original, max, HASH_LEN)
+/// Whether `original` passes through unchanged with the default separator.
+pub fn passes_through(server: &str, original: &str, max: usize) -> bool {
+    WireFormat {
+        separator: SEPARATOR.to_string(),
+        max,
+    }
+    .passes_through(server, original)
 }
 
-/// Wire name with an explicit hash length, used for the collision fallback.
-/// Names that pass through are returned unchanged regardless of `hash_len`.
+/// Wire name with the default separator and hash length.
+pub fn wire_name(server: &str, original: &str, max: usize) -> Result<String, WireError> {
+    default_format(max)?.name(server, original)
+}
+
+/// Wire name with the default separator and an explicit hash length.
 pub fn wire_name_with_hash(
     server: &str,
     original: &str,
     max: usize,
     hash_len: usize,
 ) -> Result<String, WireError> {
-    if max < MIN_WIRE_NAME {
-        return Err(WireError::BudgetTooSmall { max });
-    }
-    if passes_through(server, original, max) {
-        return Ok(format!("{server}{SEPARATOR}{original}"));
-    }
-    mapped(server, original, max, hash_len)
+    default_format(max)?.name_with_hash(server, original, hash_len)
 }
 
-/// The mapped form, ignoring the pass-through rule. Used for collisions where
-/// a name that would pass through must be distinguished (ADR-0013 d5).
+/// The mapped form with the default separator.
 pub fn mapped(
     server: &str,
     original: &str,
     max: usize,
     hash_len: usize,
 ) -> Result<String, WireError> {
-    let hash = hash_prefix(original, hash_len);
-    let readable: String = original
-        .chars()
-        .map(|c| if is_wire_char(c) { c } else { '_' })
-        .collect();
-
-    let prefix_len = server.len() + SEPARATOR.len();
-    if prefix_len + hash.len() > max {
-        return Err(WireError::DoesNotFit {
-            server: server.to_string(),
-            max,
-        });
+    WireFormat {
+        separator: SEPARATOR.to_string(),
+        max,
     }
-    // Room for "<readable>_" before the hash.
-    let room = max - prefix_len - hash.len();
-    if readable.is_empty() || room < 2 {
-        // Empty name, or no room for a readable part: the hash alone.
-        return Ok(format!("{server}{SEPARATOR}{hash}"));
-    }
-    let keep = readable.len().min(room - 1);
-    Ok(format!("{server}{SEPARATOR}{}_{hash}", &readable[..keep]))
+    .mapped(server, original, hash_len)
 }
 
 /// Readable display form used in logs, audit records and CLI output.
@@ -110,9 +234,7 @@ pub fn display_name(server: &str, original: &str) -> String {
     format!("{server}/{original}")
 }
 
-/// Fallback split of a wire name on the first separator, used only when the
-/// routing table has no entry (ADR-0013 d10). Server names contain no
-/// underscore, so the server part is unambiguous.
+/// Fallback split on the default separator (ADR-0013 d10).
 pub fn split_fallback(wire: &str) -> Option<(&str, &str)> {
     wire.split_once(SEPARATOR)
 }
@@ -190,7 +312,7 @@ mod tests {
     fn budget_rules() {
         assert_eq!(
             wire_name("s", "x", 33),
-            Err(WireError::BudgetTooSmall { max: 33 })
+            Err(WireError::BudgetTooSmall { max: 33, min: 34 })
         );
         // Longest server at the minimum budget still maps with the default hash.
         let server = "a".repeat(crate::SERVER_NAME_MAX);
@@ -228,5 +350,39 @@ mod tests {
     fn known_hash_value() {
         // SHA-256("abc") = ba7816bf...
         assert_eq!(hash_prefix("abc", 6), "ba7816");
+    }
+
+    #[test]
+    fn minimum_matches_adr_0022() {
+        assert_eq!(MIN_WIRE_NAME, 34);
+        assert_eq!(min_wire_name("__"), 34);
+        assert_eq!(min_wire_name("___"), 35);
+    }
+
+    #[test]
+    fn separators() {
+        assert!(validate_separator("__").is_ok());
+        assert!(validate_separator("_").is_ok());
+        assert!(validate_separator("-X-").is_ok());
+        for bad in ["", "/", ".", "--", "-", "a", "a_b c"] {
+            assert!(validate_separator(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn custom_separator_format() {
+        let f = WireFormat::new("___", 64).unwrap();
+        assert_eq!(f.name("pg", "query").unwrap(), "pg___query");
+        assert_eq!(f.split_fallback("pg___query"), Some(("pg", "query")));
+        let mapped = f.name("pg", "a.b").unwrap();
+        assert!(mapped.starts_with("pg___a_b_"));
+        assert!(WireFormat::new("___", 34).is_err());
+        assert!(WireFormat::new("/", 64).is_err());
+        // The default format matches the free functions.
+        let d = WireFormat::default();
+        assert_eq!(
+            d.name("pg", "a.b").unwrap(),
+            wire_name("pg", "a.b", 64).unwrap()
+        );
     }
 }

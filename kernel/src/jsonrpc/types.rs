@@ -37,10 +37,14 @@ pub struct Request {
 }
 
 /// JSON-RPC 2.0 response: has `id` and either `result` or `error`.
+///
+/// The ID is `None` for error responses to input whose ID could not be
+/// determined; it is then serialized as `"id": null`, as JSON-RPC requires
+/// (ADR-0018 d6).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub jsonrpc: String,
-    pub id: RequestId,
+    pub id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,13 +116,18 @@ impl Response {
     pub fn success(id: RequestId, result: Value) -> Self {
         Self {
             jsonrpc: "2.0".into(),
-            id,
+            id: Some(id),
             result: Some(result),
             error: None,
         }
     }
 
     pub fn error(id: RequestId, error: RpcError) -> Self {
+        Self::error_for(Some(id), error)
+    }
+
+    /// An error response whose ID may be unknown (`None` → `"id": null`).
+    pub fn error_for(id: Option<RequestId>, error: RpcError) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,

@@ -1,40 +1,53 @@
+# /etc/kbi/kernel.toml (architecture.md section 6.1)
+# Unknown keys produce a startup warning, not a failure; a known key with a bad
+# value is reported and keeps its default (ADR-0018 d13).
+# Socket paths are fixed by the platform and are not configurable (ADR-0011 d2).
+
 [kernel]
-agent_socket = "/run/kbi/kernel.sock"
-server_socket_dir = "/run/kbi/servers"
-pid_file = "/run/kbi/kernel.pid"
+# trace, debug, info, warn, error
 log_level = "info"
 
-[boot]
-servers = [
-  "policy",
-  "registry",
-  "sampling",
-  "agent-gateway",
-  "core-fs",
-]
+[paths]
+sampling_profiles = "/etc/kbi/sampling"
+# Read only for the agent-gateway fallback (ADR-0019 d10).
+tiers = "/etc/kbi/tiers.yaml"
+listing_cache = "/var/lib/kbi/kernel/listings"
 
 [routing]
-namespace_separator = "/"
-tool_collision = "reject"
+# Must use only letters, digits, '_' and '-', and contain a character that
+# cannot appear in a server name (ADR-0004 d6).
+namespace_separator = "__"
+# kbi://<server>/<original URI, verbatim>
+resource_scheme = "kbi"
+# At least 20 + separator length + 12, which is 34 for "__" (ADR-0022 d8).
+max_wire_name = 64
+
+[connection]
+connect_timeout_secs = 10
+# Per session.
+idle_timeout_secs = 300
+reconnect_backoff_initial_ms = 1000
+reconnect_backoff_max_ms = 30000
+# The approval record may raise these per server.
+max_sessions_per_server = 4
+max_sessions_per_server_ring2 = 2
+# One-in-flight queue for servers that cannot correlate requests.
+serialized_queue_timeout_secs = 60
+
+[limits]
+# Per message, enforced by readers (ADR-0017 d2).
+max_message_bytes = 16777216
+# Per connection; a full queue closes that connection.
+writer_queue_messages = 1024
+
+[permissions]
+# Fallback re-resolution for changes made outside the CLI.
+policy_cache_ttl_secs = 300
 
 [sampling]
+# Use the sampling server when an agent lacks sampling.
 fallback_enabled = true
+# Tokens, per agent identity.
 default_budget_per_agent = 100000
+# Tokens, per agent and server.
 default_budget_per_server = 50000
-
-[security]
-policy_cache_ttl_secs = 300
-max_call_chain_depth = 5
-request_timeout_secs = 300
-sampling_timeout_secs = 60
-
-[tasks]
-enabled = true
-max_active_per_agent = 20
-max_active_per_server = 50
-default_timeout_secs = 3600
-
-[systemd]
-dbus_address = "unix:path=/run/dbus/system_bus_socket"
-unit_prefix = "kbi-mcp-"
-unit_directory = "/etc/systemd/system"

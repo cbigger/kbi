@@ -24,6 +24,10 @@ pub struct BootResult {
     pub readers: Vec<(String, FramedReader)>,
 }
 
+/// System servers connected at boot by the pre-Revision-3 kernel. Replaced by
+/// lazy connection in Phase 1 (ADR-0017 d7).
+const BOOT_SERVERS: &[&str] = &["policy", "registry", "sampling", "agent-gw"];
+
 /// Run the boot sequence: connect to each system server in order.
 ///
 /// Corresponds to architecture doc Section 10, steps 5–9.
@@ -37,8 +41,12 @@ pub async fn run_boot_sequence(
     let mut writers = HashMap::new();
     let mut readers = Vec::new();
 
-    for server_name in &config.boot.servers {
-        let socket_path = config.server_socket_path(server_name);
+    let _ = config;
+    for server_name in BOOT_SERVERS.iter().map(|s| s.to_string()) {
+        let server_name = &server_name;
+        let socket_path = kbi_names::derived::system_server_socket(server_name)
+            .to_string_lossy()
+            .into_owned();
         systemd::notify::notify_status(&format!("Booting: connecting to {server_name}..."));
         info!(server = %server_name, path = %socket_path, "connecting to system server");
 

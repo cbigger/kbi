@@ -319,8 +319,13 @@ pub async fn handle_sampling_response(
     let mut k = kernel.lock().await;
     let k = &mut *k;
 
+    let Some(response_id) = response.id.clone() else {
+        debug!(agent_id = agent_id, "agent response has a null id");
+        return;
+    };
+
     // Look up and remove the pending mapping.
-    let pending = match k.id_map.remove(&response.id) {
+    let pending = match k.id_map.remove(&response_id) {
         Some(p) if p.method == protocol::METHOD_SAMPLING_CREATE_MESSAGE => p,
         Some(other) => {
             warn!(
@@ -333,7 +338,7 @@ pub async fn handle_sampling_response(
         None => {
             debug!(
                 agent_id = agent_id,
-                id = %response.id,
+                id = %response_id,
                 "agent response has no pending sampling entry"
             );
             return;
@@ -341,7 +346,7 @@ pub async fn handle_sampling_response(
     };
 
     // Pull the sampling call out of state.
-    let call = match k.sampling_state.active.remove(&response.id) {
+    let call = match k.sampling_state.active.remove(&response_id) {
         Some(c) => c,
         None => {
             warn!(
@@ -391,7 +396,7 @@ pub async fn handle_sampling_response(
 
     // Rewrite ID back to the server's original and forward.
     let forwarded = Response {
-        id: pending.original_id,
+        id: Some(pending.original_id),
         ..response
     };
 

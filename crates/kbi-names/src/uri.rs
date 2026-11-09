@@ -8,6 +8,22 @@
 /// Default resource scheme.
 pub const DEFAULT_SCHEME: &str = "kbi";
 
+/// Check a resource scheme: a lowercase letter, then lowercase letters,
+/// digits, '+', '-' or '.' (RFC 3986 section 3.1, lowercase form).
+pub fn validate_scheme(scheme: &str) -> Result<(), &'static str> {
+    let mut chars = scheme.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        Some(_) => return Err("must start with a lowercase letter"),
+        None => return Err("must not be empty"),
+    }
+    if chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.')) {
+        Ok(())
+    } else {
+        Err("may use only lowercase letters, digits, '+', '-' and '.'")
+    }
+}
+
 /// Prefix an original URI (or URI template) with its server.
 pub fn to_wire(scheme: &str, server: &str, original: &str) -> String {
     format!("{scheme}://{server}/{original}")
@@ -65,5 +81,15 @@ mod tests {
         assert_eq!(from_wire(DEFAULT_SCHEME, "kbi://noslash"), None);
         assert_eq!(from_wire(DEFAULT_SCHEME, "kbi:///x"), None);
         assert_eq!(from_wire(DEFAULT_SCHEME, "kbix://s/x"), None);
+    }
+
+    #[test]
+    fn schemes() {
+        for ok in ["kbi", "kbi+x", "k1.a-b"] {
+            assert!(validate_scheme(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "1kbi", "KBI", "kbi:", "k b", "kbi/"] {
+            assert!(validate_scheme(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -132,7 +132,7 @@ pub async fn handshake_as_client(
         .context("server closed connection before initialize response")?;
 
     let server_info = match msg {
-        Message::Response(resp) if resp.id == request_id => {
+        Message::Response(resp) if resp.id.as_ref() == Some(&request_id) => {
             if let Some(err) = resp.error {
                 bail!(
                     "server returned error on initialize: {} ({})",
