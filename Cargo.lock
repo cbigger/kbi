@@ -327,6 +327,7 @@ dependencies = [
  "bytes",
  "futures-lite",
  "kbi-names",
+ "kbi-tiers",
  "libc",
  "sd-notify",
  "serde",
@@ -402,6 +403,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "kbi-tiers"
+version = "0.1.0"
+dependencies = [
+ "kbi-names",
+ "serde_yaml",
+ "thiserror",
 ]
 
 [[package]]

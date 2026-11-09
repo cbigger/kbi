@@ -25,6 +25,7 @@ zbus = { workspace = true }
 tracing-journald = { workspace = true }
 libc = { workspace = true }
 kbi-names = { workspace = true }
+kbi-tiers = { workspace = true }
 futures-lite = { workspace = true }
 serde_yaml = { workspace = true }
 

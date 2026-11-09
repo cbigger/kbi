@@ -1,0 +1,26 @@
+# /etc/kbi/tiers.yaml (architecture.md section 8)
+#
+# Placement only. Written by `kbi tier`; read by agent-gateway, and by the
+# kernel when agent-gateway is unavailable (ADR-0019 d10).
+
+# Tier 1: listed directly in tools/list.
+# core-fs write_file and execute_command are additionally gated by exec
+# (compiled in): they are listed and callable only for agents with exec,
+# including in list_namespace_tools.
+tier1:
+  - server: core-fs
+    tools: [read_file, list_directory, search_files, grep, write_file, execute_command]
+
+# Optional extra gates, as {server, tools} entries: these tools also require
+# exec. They may add gates; they cannot remove the built-in exec gate.
+tier1_gated: []
+
+# Tier 2: everything else, reached through KBI instructions and the meta-tools.
+tier2: all_others
+
+# Optional: hide specific tools or prompts (original names) from all agents.
+# Hidden items are neither listed nor callable. KBI never hides anything by itself.
+hide: {}
+
+# Optional per-agent promotions, keyed by username.
+agent_overrides: {}

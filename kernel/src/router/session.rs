@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 
+use super::instructions::cap_server_instructions;
 use super::{
     AuditEvent, CloseReason, ConnId, Dest, Output, Router, SessionId, SessionOwner, SessionTarget,
     TimerId, PROTOCOL_VERSION,
@@ -24,11 +25,33 @@ pub(super) enum SessionState {
 /// Who sent a request that is waiting for, or travelling through, a session.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Origin {
+    /// Forwarded for an agent; the response goes back under its own ID.
     Agent {
         conn: ConnId,
         original_id: RequestId,
     },
-    Kernel,
+    /// The `resources/read` behind an agent's `read_skill` call; the response
+    /// is turned into the meta-tool's result.
+    Skill {
+        conn: ConnId,
+        original_id: RequestId,
+        server: String,
+    },
+    /// A page of a server's tool listing, fetched by the kernel.
+    Listing { server: String },
+}
+
+impl Origin {
+    /// The agent request this stands for, if any.
+    pub fn agent(&self) -> Option<(ConnId, &RequestId)> {
+        match self {
+            Origin::Agent { conn, original_id }
+            | Origin::Skill {
+                conn, original_id, ..
+            } => Some((*conn, original_id)),
+            Origin::Listing { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -176,6 +199,16 @@ impl Router {
         s.state = SessionState::Ready;
         let queued = std::mem::take(&mut s.queued);
         let server = s.target.server().to_string();
+        // Returned with the server's on-demand material (ADR-0019 d8, d9).
+        match s.instructions.as_deref() {
+            Some(text) => {
+                let capped = cap_server_instructions(text);
+                self.server_instructions.insert(server.clone(), capped);
+            }
+            None => {
+                self.server_instructions.remove(&server);
+            }
+        }
 
         self.notify(Dest::Session(session), protocol::NOTIF_INITIALIZED, None);
         self.audit(

@@ -7,7 +7,10 @@
 //! outputs (ADR-0017 d6).
 
 mod agent;
+mod discovery;
 mod errors;
+mod instructions;
+mod listings;
 mod requests;
 mod session;
 mod table;
@@ -21,13 +24,17 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use kbi_names::wire::WireFormat;
+use kbi_tiers::TierConfig;
+
 use crate::config::KernelConfig;
 use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
 
 use agent::AgentConn;
+use listings::{Fetch, Pending};
 use requests::InFlight;
 use session::Session;
-use table::RoutingTable;
+use table::{RoutingTable, ServerListing};
 pub use types::*;
 
 /// The MCP revision the kernel supports, on both sides (ADR-0018 d14, d15).
@@ -37,12 +44,15 @@ pub const PROTOCOL_VERSION: &str = crate::mcp::protocol::MCP_PROTOCOL_VERSION;
 #[derive(Debug, Clone)]
 pub struct RouterSettings {
     pub connect_timeout: Duration,
+    /// Separator and wire-name budget (ADR-0013 d8).
+    pub wire: WireFormat,
 }
 
 impl From<&KernelConfig> for RouterSettings {
     fn from(c: &KernelConfig) -> Self {
         RouterSettings {
             connect_timeout: Duration::from_secs(c.connection.connect_timeout_secs),
+            wire: c.routing.wire.clone(),
         }
     }
 }
@@ -59,7 +69,20 @@ pub struct Router {
     agents: BTreeMap<ConnId, AgentConn>,
     sessions: BTreeMap<SessionId, Session>,
     session_index: HashMap<(SessionOwner, SessionTarget), SessionId>,
+    /// Installed servers (driver-supplied).
+    catalog: Catalog,
+    /// Placement, hide lists and extra gates (tiers.yaml).
+    tiers: TierConfig,
     table: RoutingTable,
+    /// Complete tool listings, by server.
+    listings: BTreeMap<String, ServerListing>,
+    /// Listings being fetched, by server.
+    fetches: BTreeMap<String, Fetch>,
+    /// Agent requests waiting for listings, in arrival order.
+    pending: Vec<Pending>,
+    /// Each server's own `instructions`, capped, with whether they were cut
+    /// (ADR-0019 d8, d9).
+    server_instructions: BTreeMap<String, (String, bool)>,
     /// Every forwarded request, by kernel ID.
     in_flight: HashMap<RequestId, InFlight>,
     /// (agent connection, the agent's request ID) → kernel ID.
@@ -78,7 +101,13 @@ impl Router {
             agents: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_index: HashMap::new(),
+            catalog: Catalog::default(),
+            tiers: TierConfig::default(),
             table: RoutingTable::default(),
+            listings: BTreeMap::new(),
+            fetches: BTreeMap::new(),
+            pending: Vec::new(),
+            server_instructions: BTreeMap::new(),
             in_flight: HashMap::new(),
             agent_requests: HashMap::new(),
             progress: HashMap::new(),
@@ -106,6 +135,8 @@ impl Router {
             Input::SessionMalformed { session, error } => self.session_malformed(session, error),
             Input::SessionClosed { session, reason } => self.session_closed(session, reason),
             Input::TimerFired { timer } => self.timer_fired(timer),
+            Input::CatalogUpdated { catalog } => self.catalog_updated(catalog),
+            Input::TiersUpdated { tiers } => self.tiers = tiers,
         }
         std::mem::take(&mut self.out)
     }

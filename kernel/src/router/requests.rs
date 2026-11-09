@@ -8,9 +8,11 @@
 
 use serde_json::{json, Value};
 
+use super::discovery::is_meta_tool;
 use super::errors::{permission_denied, unavailable, unknown_tool};
 use super::session::{Origin, SessionState};
-use super::{target_for, AuditEvent, ConnId, Dest, Router, SessionId, SessionOwner};
+use super::table::ToolRoute;
+use super::{AuditEvent, ConnId, Dest, Router, SessionId};
 use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
 use crate::mcp::protocol;
 
@@ -89,9 +91,9 @@ impl Router {
             self.progress
                 .insert((session, key.clone()), kernel_id.clone());
         }
-        if let Origin::Agent { conn, original_id } = &origin {
+        if let Some((conn, original_id)) = origin.agent() {
             self.agent_requests
-                .insert((*conn, original_id.clone()), kernel_id.clone());
+                .insert((conn, original_id.clone()), kernel_id.clone());
         }
         self.in_flight.insert(
             kernel_id,
@@ -112,9 +114,10 @@ impl Router {
         if let Some(key) = &entry.progress_key {
             self.progress.remove(&(entry.session, key.clone()));
         }
-        if let Origin::Agent { conn, original_id } = &entry.origin {
-            if self.agent_requests.get(&(*conn, original_id.clone())) == Some(kernel_id) {
-                self.agent_requests.remove(&(*conn, original_id.clone()));
+        if let Some((conn, original_id)) = entry.origin.agent() {
+            let key = (conn, original_id.clone());
+            if self.agent_requests.get(&key) == Some(kernel_id) {
+                self.agent_requests.remove(&key);
             }
         }
         Some(entry)
@@ -122,15 +125,38 @@ impl Router {
 
     // ── agent → server ──────────────────────────────────────────────────────
 
-    /// Route an agent request that is not handled by the kernel itself.
+    /// Route an agent request after `initialize`.
     pub(super) fn route_agent_request(&mut self, conn: ConnId, req: Request) {
+        if self.agent_requests.contains_key(&(conn, req.id.clone()))
+            || self.is_pending(conn, &req.id)
+        {
+            let error = RpcError::invalid_request("a request with this id is already in progress");
+            return self.respond_error(Dest::Agent(conn), Some(req.id), error);
+        }
         match req.method.as_str() {
+            protocol::METHOD_TOOLS_LIST => self.agent_tools_list(conn, req),
             protocol::METHOD_TOOLS_CALL => self.route_tool_call(conn, req),
             method => {
                 let error = RpcError::method_not_found(method);
                 self.respond_error(Dest::Agent(conn), Some(req.id), error);
             }
         }
+    }
+
+    /// Resolve a wire name: the routing table first; for an installed server
+    /// whose listing has no entry, the fallback split (ADR-0013 d10).
+    fn resolve_tool(&self, wire: &str) -> Option<ToolRoute> {
+        let route = match self.table.tool(wire) {
+            Some(route) => route.clone(),
+            None => {
+                let (server, original) = self.settings.wire.split_fallback(wire)?;
+                ToolRoute {
+                    server: server.to_string(),
+                    original: original.to_string(),
+                }
+            }
+        };
+        self.catalog.contains(&route.server).then_some(route)
     }
 
     fn route_tool_call(&mut self, conn: ConnId, req: Request) {
@@ -149,15 +175,27 @@ impl Router {
             );
             return;
         };
-        let Some(route) = self.table.tool(&wire).cloned() else {
+        if is_meta_tool(&wire) {
+            let args = req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("arguments"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            return self.meta_tool_call(conn, req.id, &wire, args);
+        }
+        let Some(route) = self.resolve_tool(&wire) else {
             self.respond_error(dest, Some(req.id), unknown_tool(&wire));
             return;
         };
         let agent = &self.agents[&conn];
         let uid = agent.peer.uid;
+        let hidden = self.tiers.is_hidden(&route.server, &route.original);
         let denial = if !agent.may_use(&route.server) {
             Some(format!("no access to server {}", route.server))
-        } else if is_exec_gated(&route.server, &route.original) && !agent.has_exec() {
+        } else if hidden {
+            Some(format!("{wire} is hidden by tiers.yaml"))
+        } else if self.requires_exec(&route.server, &route.original) && !agent.has_exec() {
             Some(format!("{wire} requires exec"))
         } else {
             None
@@ -167,36 +205,28 @@ impl Router {
                 AuditEvent::RequestDenied,
                 json!({ "conn": conn.to_string(), "uid": uid, "tool": wire, "reason": reason }),
             );
-            self.respond_error(dest, Some(req.id), permission_denied(&reason));
+            // Hidden tools are neither listed nor callable (ADR-0015 d8): to
+            // the agent they do not exist.
+            let error = if hidden {
+                unknown_tool(&wire)
+            } else {
+                permission_denied(&reason)
+            };
+            self.respond_error(dest, Some(req.id), error);
             return;
         }
-        if self.agent_requests.contains_key(&(conn, req.id.clone())) {
-            self.respond_error(
-                dest,
-                Some(req.id),
-                RpcError::invalid_request("a request with this id is already in progress"),
-            );
-            return;
-        }
-        let user = agent.permissions.as_ref().and_then(|p| p.username.clone());
-        let target = target_for(&route.server, user.as_deref().unwrap_or_default());
-        if matches!(target, super::SessionTarget::PerAgent { .. }) && user.is_none() {
-            self.respond_error(
-                dest,
-                Some(req.id),
-                unavailable(
-                    &route.server,
-                    "this account has no username for its per-agent instance",
-                ),
-            );
-            return;
-        }
+        let session = match self.agent_session(conn, &route.server) {
+            Ok(session) => session,
+            Err(reason) => {
+                let error = unavailable(&route.server, &reason);
+                return self.respond_error(dest, Some(req.id), error);
+            }
+        };
 
         let mut params = req.params.unwrap_or_else(|| json!({}));
         params["name"] = json!(route.original);
         let kernel_id = self.next_request_id();
         let request = Request::new(kernel_id, protocol::METHOD_TOOLS_CALL, Some(params));
-        let session = self.ensure_session(SessionOwner::Agent(uid), target);
         self.submit(
             session,
             request,
@@ -219,7 +249,12 @@ impl Router {
             .and_then(|p| p.get("reason"))
             .cloned()
             .unwrap_or(Value::Null);
-        if let Some(kernel_id) = self
+        if self.drop_pending(conn, Some(&original_id)) {
+            self.audit(
+                AuditEvent::RequestCancelled,
+                json!({ "conn": conn.to_string(), "id": original_id, "by": "agent" }),
+            );
+        } else if let Some(kernel_id) = self
             .agent_requests
             .get(&(conn, original_id.clone()))
             .cloned()
@@ -264,21 +299,25 @@ impl Router {
                     entry.cancelled = true;
                 }
                 // The agent no longer expects anything under its original id.
-                if let Some(Origin::Agent { conn, original_id }) =
-                    self.in_flight.get(kernel_id).map(|e| e.origin.clone())
-                {
-                    self.agent_requests.remove(&(conn, original_id));
+                let agent = self
+                    .in_flight
+                    .get(kernel_id)
+                    .and_then(|e| e.origin.agent().map(|(c, id)| (c, id.clone())));
+                if let Some(key) = agent {
+                    self.agent_requests.remove(&key);
                 }
             }
         }
     }
 
-    /// An agent connection closed: cancel everything it had in flight.
+    /// An agent connection closed: cancel everything it had in flight and
+    /// forget what was waiting for listings.
     pub(super) fn cancel_agent_requests(&mut self, conn: ConnId) {
+        self.drop_pending(conn, None);
         let ids: Vec<RequestId> = self
             .in_flight
             .iter()
-            .filter(|(_, e)| matches!(&e.origin, Origin::Agent { conn: c, .. } if *c == conn))
+            .filter(|(_, e)| e.origin.agent().is_some_and(|(c, _)| c == conn))
             .map(|(id, _)| id.clone())
             .collect();
         for id in in_order(ids) {
@@ -321,7 +360,16 @@ impl Router {
                     self.send(Dest::Agent(conn), Message::Response(forwarded));
                 }
             }
-            Origin::Kernel => {}
+            Origin::Skill {
+                conn,
+                original_id,
+                server,
+            } => {
+                if self.agents.contains_key(&conn) {
+                    self.skill_response(conn, original_id, &server, resp);
+                }
+            }
+            Origin::Listing { server } => self.listing_response(server, resp),
         }
     }
 
@@ -386,14 +434,20 @@ impl Router {
             if entry.cancelled {
                 continue;
             }
-            if let Origin::Agent { conn, original_id } = entry.origin {
-                if self.agents.contains_key(&conn) {
-                    self.respond_error(
-                        Dest::Agent(conn),
-                        Some(original_id),
-                        unavailable(server, reason),
-                    );
+            match entry.origin {
+                Origin::Agent { conn, original_id }
+                | Origin::Skill {
+                    conn, original_id, ..
+                } => {
+                    if self.agents.contains_key(&conn) {
+                        self.respond_error(
+                            Dest::Agent(conn),
+                            Some(original_id),
+                            unavailable(server, reason),
+                        );
+                    }
                 }
+                Origin::Listing { server } => self.fetch_failed(&server, reason),
             }
         }
     }

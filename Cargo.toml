@@ -4,6 +4,7 @@ members = [
     "crates/kbi-names",
     "crates/kbi-manifest",
     "crates/kbi-server",
+    "crates/kbi-tiers",
     "kernel",
     "servers/policy",
     "servers/registry",
@@ -35,3 +36,4 @@ sha2 = "0.10"
 kbi-names = { path = "crates/kbi-names" }
 kbi-manifest = { path = "crates/kbi-manifest" }
 kbi-server = { path = "crates/kbi-server" }
+kbi-tiers = { path = "crates/kbi-tiers" }

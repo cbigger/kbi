@@ -1,0 +1,12 @@
+[package]
+name = "kbi-tiers"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Tier configuration (tiers.yaml): one definition shared by the kernel, agent-gateway and the CLI"
+
+[dependencies]
+serde_yaml = { workspace = true }
+thiserror = { workspace = true }
+kbi-names = { workspace = true }

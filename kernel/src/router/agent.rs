@@ -76,6 +76,10 @@ impl AgentConn {
 
     /// Whether the agent may use `server`. Every agent has its own core-fs
     /// (ADR-0003 d1); other servers need `kbi-server-<name>` or full access.
+    pub fn username(&self) -> Option<&str> {
+        self.permissions().and_then(|p| p.username.as_deref())
+    }
+
     pub fn may_use(&self, server: &str) -> bool {
         let Some(p) = self.permissions() else {
             return false;
@@ -92,10 +96,10 @@ impl AgentConn {
 /// The capabilities the kernel advertises to agents. Only what is
 /// implemented (ADR-0018 d1); grows as Phase 1 adds handlers.
 pub fn advertised_capabilities() -> Value {
-    json!({})
+    json!({ "tools": {} })
 }
 
-fn initialize_result() -> Value {
+fn initialize_result(instructions: String) -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": advertised_capabilities(),
@@ -103,6 +107,7 @@ fn initialize_result() -> Value {
             "name": "kbi-kernel",
             "version": env!("CARGO_PKG_VERSION"),
         },
+        "instructions": instructions,
     })
 }
 
@@ -213,7 +218,9 @@ impl Router {
                     agent.client = Some(ClientInfo::from_params(&params));
                     agent.state = AgentState::Initialized;
                 }
-                self.respond(dest, req.id, initialize_result());
+                let instructions = self.kbi_instructions(conn);
+                self.respond(dest, req.id, initialize_result(instructions));
+                self.prefetch_tier1(conn);
             }
             _ => {
                 if state == AgentState::AwaitingInitialize {

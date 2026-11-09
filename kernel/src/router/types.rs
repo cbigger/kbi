@@ -4,7 +4,7 @@
 //! it as an [`Input`], and everything it decides leaves as an [`Output`] for
 //! the driver to carry out.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -88,6 +88,30 @@ impl SessionTarget {
     }
 }
 
+/// The servers agents can be routed to, with what the kernel needs to know
+/// about each. Built by the driver from the shipped servers and the installed
+/// manifests; listings come from the servers themselves (ADR-0015 d1, d2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    pub servers: BTreeMap<String, CatalogEntry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogEntry {
+    /// One-line summary: the manifest's `description` (ADR-0019 d4).
+    /// Untrusted; sanitized when assembled into KBI instructions.
+    pub summary: Option<String>,
+    /// The manifest's `skill://` resource. Defaults to
+    /// `skill://<server>/SKILL.md`.
+    pub skill_uri: Option<String>,
+}
+
+impl Catalog {
+    pub fn contains(&self, server: &str) -> bool {
+        self.servers.contains_key(server)
+    }
+}
+
 /// Timers the router asks the driver to run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TimerId {
@@ -134,6 +158,10 @@ pub enum Input {
     },
     /// A timer the router started has fired.
     TimerFired { timer: TimerId },
+    /// The set of installed servers changed, or was loaded at startup.
+    CatalogUpdated { catalog: Catalog },
+    /// tiers.yaml was loaded or changed.
+    TiersUpdated { tiers: kbi_tiers::TierConfig },
 }
 
 /// Why a connection or session ended.
@@ -201,6 +229,11 @@ pub enum AuditEvent {
     RequestDenied,
     RequestCancelled,
     NotificationDropped,
+    ListingFailed,
+    ListingTruncated,
+    InvalidListingEntry,
+    DuplicateName,
+    NameCollision,
 }
 
 impl AuditEvent {
@@ -220,6 +253,11 @@ impl AuditEvent {
             AuditEvent::RequestDenied => "request-denied",
             AuditEvent::RequestCancelled => "request-cancelled",
             AuditEvent::NotificationDropped => "notification-dropped",
+            AuditEvent::ListingFailed => "listing-failed",
+            AuditEvent::ListingTruncated => "listing-truncated",
+            AuditEvent::InvalidListingEntry => "invalid-listing-entry",
+            AuditEvent::DuplicateName => "duplicate-name",
+            AuditEvent::NameCollision => "name-collision",
         }
     }
 }
