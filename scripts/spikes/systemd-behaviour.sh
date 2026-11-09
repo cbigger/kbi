@@ -181,21 +181,37 @@ pw="$(getent passwd kbispikeu)"; gr="$(getent group kbispikeg)"; ids="$(id kbisp
 if [ -n "$pw" ] && [ -n "$gr" ]; then report PASS userdb-dropins "passwd: $pw | group: $gr | id: $ids"
 else report FAIL userdb-dropins "passwd: '${pw}' group: '${gr}' (nss-systemd or systemd-userdbd missing?)"; fi
 
-# 6. Resolver access: IPAddressDeny=any with IPAddressAllow=127.0.0.53/32 (ADR-0012 d8).
-if systemctl is-active -q systemd-resolved; then
-    unit kbi-spike-dns.service "[Service]
+# 6. Resolver access through the systemd-resolved stub. systemd-resolved is a
+#    platform requirement (ADR-0024): a host without it fails here. The
+#    lookup is tried under IPAddressDeny=any and under the egress deny table
+#    (ADR-0012 d8, d14).
+if ! systemctl is-active -q systemd-resolved; then
+    report FAIL resolver-active "systemd-resolved is not active; it is required (ADR-0024)"
+else
+    report PASS resolver-active "systemd-resolved active"
+    if grep -q '^nameserver 127.0.0.53' /etc/resolv.conf; then
+        report PASS resolver-stub "/etc/resolv.conf -> $(readlink -f /etc/resolv.conf)"
+    else
+        report FAIL resolver-stub "/etc/resolv.conf does not use the stub: $(grep nameserver /etc/resolv.conf | head -1)"
+    fi
+    EGRESS_DENY='IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+IPAddressDeny=192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24
+IPAddressDeny=203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::1/128 fe80::/10 fc00::/7 ff00::/8 2001:db8::/32'
+    for variant in deny-any egress-table; do
+        if [ "$variant" = deny-any ]; then deny='IPAddressDeny=any'; else deny="$EGRESS_DENY"; fi
+        unit "kbi-spike-dns-$variant.service" "[Service]
 Type=oneshot
 User=kbispsvc2
-IPAddressDeny=any
+$deny
 IPAddressAllow=127.0.0.53/32
 ExecStart=/bin/sh -c 'getent hosts example.com || echo RESOLUTION-FAILED'
-StandardOutput=file:$OUT/dns"
-    run_oneshot kbi-spike-dns.service >/dev/null
-    got="$(outfile dns)"
-    if [ -n "$got" ] && [[ "$got" != *RESOLUTION-FAILED* ]]; then report PASS resolver-allow "$got"
-    else report FAIL resolver-allow "got: '$got' (resolv.conf: $(grep nameserver /etc/resolv.conf | head -1))"; fi
-else
-    report INFO resolver-allow "systemd-resolved not active; skipped"
+StandardOutput=file:$OUT/dns-$variant"
+        run_oneshot "kbi-spike-dns-$variant.service" >/dev/null
+        got="$(outfile "dns-$variant")"
+        if [ -n "$got" ] && [[ "$got" != *RESOLUTION-FAILED* ]]; then report PASS "resolver-$variant" "$got"
+        else report FAIL "resolver-$variant" "got: '$got' (resolv.conf: $(grep nameserver /etc/resolv.conf | head -1))"; fi
+    done
 fi
 
 # 7. Template instances with User=%i, and an instance-specific file overriding

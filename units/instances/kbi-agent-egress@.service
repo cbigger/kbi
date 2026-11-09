@@ -31,7 +31,7 @@ IPAddressDeny=192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.
 IPAddressDeny=203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
 IPAddressDeny=::/128 ::1/128 fe80::/10 fc00::/7 ff00::/8 2001:db8::/32
 IPAddressDeny=64:ff9b::/96 64:ff9b:1::/48 ::ffff:0:0/96
-# The systemd-resolved stub, for the proxy's own name resolution.
+# The systemd-resolved stub, the proxy's only DNS path (required, ADR-0024).
 IPAddressAllow=127.0.0.53/32
 # kbi-apply adds IPAddressAllow= lines in a drop-in for approved private
 # destination ranges ({host, port, range}; ADR-0021 d10).

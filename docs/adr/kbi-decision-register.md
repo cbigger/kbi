@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0023, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0024, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -292,7 +292,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Private destinations are approved with an address range (`{host, port, range}`). The CLI resolves the host and proposes the single address, and root may widen it. kbi-apply renders `IPAddressAllow=` for the range in a drop-in for the egress instance. The proxy requires the resolved address to fall within the range, refuses otherwise with an error, and audits it. Doctor reports drift. Public hosts are unchanged. | 0021 d9 to d12 |
 | The sampling server's network comes from `kbi sampling configure <provider> [--endpoint]`. This writes `/etc/kbi/approvals/sampling.yaml` (proxied hosts for HTTPS APIs, or direct loopback for local model servers) and the credential. Known providers are pre-filled. kbi-apply renders `kbi-egress@sampling` and the drop-in `kbi-sampling.service.d/50-kbi-network.conf`. With no provider configured there is no network. | 0021 d4 to d8 |
 | The shim runs a loopback relay and sets proxy environment variables. Clients that ignore them have no network. | 0005 d8 |
-| Direct mode has `resolver: system or none` (default `none`). `system` adds `IPAddressAllow=127.0.0.53/32`. Loopback is an ordinary range. | 0012 d8 and d9 |
+| systemd-resolved is a platform requirement: active, with its stub on `127.0.0.53` and `/etc/resolv.conf` served by the stub. Platform install and `kbi doctor` check it. kbi-egress queries the stub directly; its unit's only DNS allowance is `IPAddressAllow=127.0.0.53/32`. | 0024 d1 to d3 |
+| Direct mode has `resolver: system or none` (default `none`). It controls only whether a direct-mode server may use DNS: `system` adds `IPAddressAllow=127.0.0.53/32`; `none` means literal addresses. Loopback is an ordinary range. | 0012 d8 and d9, 0024 d4 |
 | Proxied mode is HTTPS only. A plain `http://` remote endpoint uses direct mode, and the install review flags it as unencrypted. | 0016 d9 and d10 |
 | Agent network modes are `none`, `proxied {hosts}` and `full`. Defaults are `full` for adopted accounts and `none` for created accounts. Changed with `kbi agent network`. | 0016 d1 and d2 |
 | Proxied agents use `kbi-agent-egress@<user>`, configured from the agent record. Core-fs runs a loopback relay and sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` for commands. | 0016 d3 |
@@ -363,6 +364,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
 - Userdb as the preferred account back end, and nss-systemd alone as the detection rule (ADR-0022).
 - A minimum wire budget of 32 (ADR-0022).
+- systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).
 - Staging directories, the directive allow-list, and policy rendering unit text (0002 d4 and d5).

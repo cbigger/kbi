@@ -9,7 +9,7 @@
 
 | Date | Host | systemd | Result |
 |---|---|---|---|
-| 2026-11-08 | Debian 13 (trixie), Qubes disposable VM | 257.13 | 8 passed, `userdb-dropins` failed (nss-systemd unconfigured, systemd-userdbd inactive), `resolver-allow` skipped (systemd-resolved inactive). Recorded in ADR-0022. |
+| 2026-11-08 | Debian 13 (trixie), Qubes disposable VM | 257.13 | 8 passed, `userdb-dropins` failed (nss-systemd unconfigured, systemd-userdbd inactive), `resolver-allow` skipped (systemd-resolved inactive; a failure under ADR-0024). Recorded in ADR-0022. |
 
 ## Still to run
 
@@ -19,6 +19,9 @@ following, run the script on a host that has them:
 - **Fedora** (or another distribution with systemd-userdbd and nss-systemd
   enabled by default): whether the userdb back end works out of the box there
   (ADR-0022 d5).
-- **A host running systemd-resolved**: the `resolver-allow` check, which
-  direct-mode servers with `resolver: system` depend on (ADR-0012 d8). Needed
-  before Phase 8.
+- **A host running systemd-resolved**: the `resolver-*` checks. systemd-resolved
+  is a platform requirement (ADR-0024): every egress proxy resolves through its
+  stub at `127.0.0.53`. These checks fail on a host without it and must pass
+  before Phase 8. On Debian: `apt install systemd-resolved`; in a Qubes VM, also
+  `resolvectl dns eth0 10.139.1.1 10.139.1.2` if `resolvectl status` shows no
+  DNS servers.

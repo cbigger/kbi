@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0023 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0024 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -24,6 +24,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **Gaps closed.** The registry reads quarantine directly. The sampling server's network comes from a root-written sampling approval. Approved private destinations carry an address range (ADR-0021; 3.3, 3.6, 10).
 - **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
 - **No per-tool permissions.** `tier1_gated` is removed from `tiers.yaml`. The compiled-in exec gate is the only tool-level gate (ADR-0023; 8).
+- **systemd-resolved is required.** Egress proxies resolve names only through its stub at `127.0.0.53`. Platform install checks for it and refuses without it (ADR-0024; 3.7, 3.8, Appendix A).
 
 ---
 
@@ -871,7 +872,7 @@ IPAddressDeny=192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.
 IPAddressDeny=203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
 IPAddressDeny=::/128 ::1/128 fe80::/10 fc00::/7 ff00::/8 2001:db8::/32
 IPAddressDeny=64:ff9b::/96 64:ff9b:1::/48 ::ffff:0:0/96
-# The systemd-resolved stub, for the proxy's own name resolution.
+# The systemd-resolved stub, the proxy's only DNS path (required, ADR-0024).
 IPAddressAllow=127.0.0.53/32
 # kbi-apply adds IPAddressAllow= lines in a drop-in for the ranges approved for
 # private destinations ({host, port, range}; ADR-0021 d10).
@@ -978,7 +979,7 @@ Restart=on-failure
 RestartSec=3
 ```
 
-With `resolver: system` in direct mode, kbi-apply adds `IPAddressAllow=127.0.0.53/32`, so hostnames resolve through systemd-resolved (ADR-0012 d8). Without resolved, direct-mode servers use literal addresses.
+With `resolver: system` in direct mode, kbi-apply adds `IPAddressAllow=127.0.0.53/32`, so hostnames resolve through systemd-resolved (ADR-0012 d8). With `resolver: none`, the default, direct-mode servers use literal addresses. systemd-resolved itself is a platform requirement, because every egress proxy resolves through its stub (ADR-0024).
 
 Because the server is a real account, root can grant it access with ordinary tools. For example, PostgreSQL peer authentication over the database's Unix socket can use a database role named `kbi-mcp-postgres`.
 
@@ -2492,7 +2493,7 @@ The CLI gains `kbi agent` record commands.
   - the `MCP-Protocol-Version` header;
   - loopback relay;
   - rotated tokens in StateDirectory.
-- **Egress:** server and agent instances, the address table, private-destination ranges, `auth_hosts`, and the sampling server's network from its approval.
+- **Egress:** server and agent instances, the address table, private-destination ranges, `auth_hosts`, and the sampling server's network from its approval. DNS goes only to the systemd-resolved stub (ADR-0024); the spike's resolver checks pass on a target host before this phase starts.
 - **Core-fs** proxied network mode.
 - **`kbi server auth`** with discovery.
 - Node and Python stdio servers tested at Ring 2.
@@ -2521,7 +2522,7 @@ Builds on the core-fs sandbox (Phase 5) and the shim (Phase 8) (ADR-0020).
 - **Sampling server:** fallback through it.
 
 ### Phase 12: Operations Tooling
-- `kbi doctor`: ownership table, foreign drop-ins, record differences, unknown keys, profile mismatches.
+- `kbi doctor`: ownership table, foreign drop-ins, record differences, unknown keys, profile mismatches, and the platform requirements (systemd-resolved and its stub, ADR-0024).
 - `kbi server show --effective`.
 - `kbi status` with degraded system servers.
 - `kbi trace` and `kbi inspect`.
@@ -2570,14 +2571,14 @@ Breaking changes for anything built against Revision 2 or the current tree:
 
 Each item is to be confirmed on the target systemd version (250 or later) or with target clients before or during the phase that depends on it.
 
-So far the systemd items have been checked only on Debian 13 with systemd 257 (ADR-0022). Runs on Fedora, and on a host with systemd-resolved, are still to do; see `scripts/spikes/README.md`.
+So far the systemd items have been checked only on Debian 13 with systemd 257 (ADR-0022). Runs on Fedora, and on a host with systemd-resolved, are still to do; see `scripts/spikes/README.md`. systemd-resolved is required (ADR-0024), so the resolver checks must pass on a target host before Phase 8.
 
 **systemd and units**
 - `Accept=no` sockets pass the listening socket through sd_listen_fds. **Verified** (audit).
 - Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk.
 - `ListenStream=` under `/run/kbi/agents/<user>/` creates the directory with `DirectoryMode=`, with modes that let the kernel connect (ADR-0011).
 - `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012). **Verified** for a static account and a dynamic user, including that the directory is unreachable without the bind (ADR-0022).
-- `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012).
+- `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012). **Required before Phase 8** (ADR-0024); not yet run, because the Debian 13 host had no systemd-resolved.
 - At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012). **Verified** (ADR-0022).
 - systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account (ADR-0020). **Verified** (ADR-0022): ownership is adjusted recursively when the account changes.
 - Template units rendered into `/etc/systemd/system` with `User=%i` instantiate correctly for every username accepted under ADR-0011 d7 (ADR-0020). **Verified** for an ordinary username (ADR-0022). Other accepted forms remain.
@@ -2670,5 +2671,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0021 | Quarantine access, the sampling server's network, and approved private destinations |
 | 0022 | systemd verification results, shadow-utils as the default account back end, and the minimum wire budget |
 | 0023 | Remove `tier1_gated` from tiers.yaml |
+| 0024 | systemd-resolved is a platform requirement |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0023 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0024 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
