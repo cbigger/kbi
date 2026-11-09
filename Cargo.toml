@@ -6,6 +6,7 @@ members = [
     "crates/kbi-server",
     "crates/kbi-tiers",
     "kernel",
+    "cli",
     "servers/policy",
     "servers/registry",
 ]

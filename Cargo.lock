@@ -320,6 +320,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbi-cli"
+version = "0.1.0"
+dependencies = [
+ "kbi-kernel",
+ "kbi-names",
+ "kbi-server",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "kbi-kernel"
 version = "0.1.0"
 dependencies = [
