@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0022 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0023 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -23,6 +23,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **Server identity.** Shared servers run as static service accounts (`kbi-mcp-<name>`), and system servers as static accounts. Packages may be per-agent: approved by root, running as each agent. Only the egress proxies still use DynamicUser (ADR-0020; 1.5, 3, 9.8).
 - **Gaps closed.** The registry reads quarantine directly. The sampling server's network comes from a root-written sampling approval. Approved private destinations carry an address range (ADR-0021; 3.3, 3.6, 10).
 - **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
+- **No per-tool permissions.** `tier1_gated` is removed from `tiers.yaml`. The compiled-in exec gate is the only tool-level gate (ADR-0023; 8).
 
 ---
 
@@ -1709,7 +1710,7 @@ Summaries and downstream instructions are written by package authors (ADR-0019 d
 
 `/etc/kbi/tiers.yaml` is written by the root CLI (`kbi tier`) and read by agent-gateway. The kernel reads it only for the fallback in 7.2.
 
-It controls **placement** only. The exec gate on core-fs `write_file` and `execute_command` is compiled into the kernel and applies however this file is edited (ADR-0010 d18). In Revision 3, `tier1` is a list of `{server, tools}` entries, which is a breaking change (ADR-0012 d17).
+It controls **placement** only. The exec gate on core-fs `write_file` and `execute_command` is compiled into the kernel and applies however this file is edited (ADR-0010 d18). It is the only tool-level gate: KBI has no per-tool permissions, and the Revision 2 `tier1_gated` section is removed (ADR-0023). A `tier1_gated` key in an existing file produces a warning and is ignored. In Revision 3, `tier1` is a list of `{server, tools}` entries, which is a breaking change (ADR-0012 d17).
 
 ```yaml
 # /etc/kbi/tiers.yaml
@@ -1720,9 +1721,6 @@ It controls **placement** only. The exec gate on core-fs `write_file` and `execu
 tier1:
   - server: core-fs
     tools: [read_file, list_directory, search_files, grep, write_file, execute_command]
-
-# Optional extra gates. They may add gates; they cannot remove the built-in exec gate.
-tier1_gated: []
 
 # Tier 2: everything else, reached through KBI instructions and the meta-tools.
 tier2: all_others
@@ -2543,7 +2541,7 @@ Implemented only when needed. Not advertised until then (ADR-0018 d3).
 
 Breaking changes for anything built against Revision 2 or the current tree:
 
-- **tiers.yaml:** `tier1` is a list of `{server, tools}`. Gates for core-fs are compiled in. New `hide` lists. `agent_overrides` are keyed by username.
+- **tiers.yaml:** `tier1` is a list of `{server, tools}`. Gates for core-fs are compiled in, and `tier1_gated` is removed (ADR-0023). New `hide` lists. `agent_overrides` are keyed by username.
 - **Separator:** the default namespace separator is `__`, not `/`. The sampling code's hardcoded `/` split is replaced by routing-table lookup.
 - **Manifests:** `arguments:` is removed, as is the `confirmation` block. New fields: `mcp.correlation`, per-tool `elicitation`, an `elicitation` section, and `network.resolver`.
 - **Sockets:** system servers move to `/run/kbi/system/`, and per-agent core-fs to `/run/kbi/agents/<user>/core-fs.sock`. `socket_pattern` is removed.
@@ -2671,5 +2669,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0020 | Server identity: static service accounts and per-agent instancing |
 | 0021 | Quarantine access, the sampling server's network, and approved private destinations |
 | 0022 | systemd verification results, shadow-utils as the default account back end, and the minimum wire budget |
+| 0023 | Remove `tier1_gated` from tiers.yaml |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0022 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0023 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

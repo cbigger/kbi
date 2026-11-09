@@ -6,12 +6,14 @@
 //! The file controls placement only:
 //! - `tier1`: tools listed directly in `tools/list`, as `{server, tools}`
 //!   entries (ADR-0012 d17);
-//! - `tier1_gated`: extra exec gates. They add to the gate compiled into the
-//!   kernel and cannot remove it (ADR-0010 d18);
 //! - `hide`: tools or prompts, by original name, that are neither listed nor
 //!   callable (ADR-0015 d8);
 //! - `agent_overrides`: whole servers promoted to Tier 1 for one agent,
 //!   keyed by username.
+//!
+//! There are no gates here. The exec gate on core-fs `write_file` and
+//! `execute_command` is compiled into the kernel and is the only tool-level
+//! gate; KBI has no per-tool permissions (ADR-0010 d18, ADR-0023).
 //!
 //! The file is written by root. As with kernel.toml (ADR-0018 d13), unknown
 //! keys and invalid entries produce warnings and are skipped; only a file that
@@ -46,7 +48,6 @@ pub struct AgentOverride {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TierConfig {
     pub tier1: Vec<ServerTools>,
-    pub tier1_gated: Vec<ServerTools>,
     /// Server → original tool or prompt names hidden from every agent.
     pub hide: BTreeMap<String, BTreeSet<String>>,
     /// Username → promotions.
@@ -72,7 +73,11 @@ impl TierConfig {
             };
             match key {
                 "tier1" => config.tier1 = server_tools_list(key, value, &mut warnings),
-                "tier1_gated" => config.tier1_gated = server_tools_list(key, value, &mut warnings),
+                "tier1_gated" => warnings.push(
+                    "tier1_gated is no longer supported and is ignored: the core-fs exec gate \
+                     is compiled in, and there are no per-tool permissions (ADR-0023)"
+                        .into(),
+                ),
                 "tier2" => {
                     if value.as_str() != Some("all_others") {
                         warnings
@@ -121,13 +126,6 @@ impl TierConfig {
     /// Whether a tool or prompt is hidden from every agent.
     pub fn is_hidden(&self, server: &str, name: &str) -> bool {
         self.hide.get(server).is_some_and(|h| h.contains(name))
-    }
-
-    /// Whether `tool` carries an extra exec gate from `tier1_gated`.
-    pub fn is_extra_gated(&self, server: &str, tool: &str) -> bool {
-        self.tier1_gated
-            .iter()
-            .any(|e| e.server == server && e.tools.contains(tool))
     }
 }
 
@@ -290,9 +288,6 @@ mod tests {
 tier1:
   - server: core-fs
     tools: [read_file, list_directory, search_files, grep, write_file, execute_command]
-tier1_gated:
-  - server: postgres
-    tools: [drop_table]
 tier2: all_others
 hide:
   github: [delete_repository]
@@ -310,7 +305,7 @@ agent_overrides:
     }
 
     #[test]
-    fn placement_promotions_hide_and_gates() {
+    fn placement_promotions_and_hide() {
         let (c, w) = TierConfig::parse(SAMPLE).unwrap();
         assert!(w.is_empty(), "{w:?}");
         assert!(c.is_tier1("core-fs", "grep", Some("bob")));
@@ -327,8 +322,15 @@ agent_overrides:
         );
         assert!(c.is_hidden("github", "delete_repository"));
         assert!(!c.is_hidden("github", "search"));
-        assert!(c.is_extra_gated("postgres", "drop_table"));
-        assert!(!c.is_extra_gated("postgres", "query"));
+    }
+
+    #[test]
+    fn tier1_gated_warns_and_is_ignored() {
+        let text = "tier1_gated:\n  - server: core-fs\n    tools: [read_file]\n    requires_group: kbi-exec\n";
+        let (c, w) = TierConfig::parse(text).unwrap();
+        assert_eq!(c, TierConfig::default());
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("tier1_gated is no longer supported"));
     }
 
     #[test]

@@ -1505,18 +1505,6 @@ fn hidden_tools_are_neither_listed_nor_callable() {
 }
 
 #[test]
-fn extra_gates_from_tiers_apply_to_listing_and_calls() {
-    let yaml = "tier1:\n  - server: postgres\n    tools: [query, drop_table]\ntier1_gated:\n  - server: postgres\n    tools: [drop_table]\n";
-    let mut r = platform(&["postgres"], yaml);
-    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
-    serve(&mut r, "postgres", tool_list(&["query", "drop_table"]));
-    let names = names_in(&reply_to(&tools_list(&mut r, C1, json!(1)), C1));
-    assert!(!names.contains(&"postgres__drop_table".to_string()));
-    let out = call(&mut r, C1, json!(2), "postgres__drop_table", json!({}));
-    assert_eq!(reply_to(&out, C1)["error"]["code"], -32003);
-}
-
-#[test]
 fn list_namespace_tools_without_a_namespace_is_the_live_view() {
     let mut r = platform(&["core-fs", "github", "postgres"], CORE_TIER1);
     agent_with(&mut r, C1, 1000, perms(&["postgres"]));

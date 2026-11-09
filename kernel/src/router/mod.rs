@@ -71,7 +71,7 @@ pub struct Router {
     session_index: HashMap<(SessionOwner, SessionTarget), SessionId>,
     /// Installed servers (driver-supplied).
     catalog: Catalog,
-    /// Placement, hide lists and extra gates (tiers.yaml).
+    /// Placement and hide lists (tiers.yaml).
     tiers: TierConfig,
     table: RoutingTable,
     /// Complete tool listings, by server.

@@ -195,7 +195,7 @@ impl Router {
             Some(format!("no access to server {}", route.server))
         } else if hidden {
             Some(format!("{wire} is hidden by tiers.yaml"))
-        } else if self.requires_exec(&route.server, &route.original) && !agent.has_exec() {
+        } else if is_exec_gated(&route.server, &route.original) && !agent.has_exec() {
             Some(format!("{wire} requires exec"))
         } else {
             None

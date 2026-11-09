@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0022, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0023, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -216,7 +216,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Untrusted text: summaries are single-line, plain, capped at 120 characters (proposal), quoted and delimited, and shown at install. Downstream instructions are capped at 8 KiB (proposal). | 0019 d9 |
 | When agent-gateway is down, the kernel reads `tiers.yaml` and builds plain instructions. | 0019 d10 |
 | `tiers.yaml` is read by agent-gateway. The kernel reads it only for the fallback. | 0019 d11 |
-| The exec gate on core-fs `write_file` and `execute_command` is compiled into the kernel. `tiers.yaml` controls placement only. `tier1_gated` may add gates but never remove the built-in one. | 0010 d18 |
+| The exec gate on core-fs `write_file` and `execute_command` is compiled into the kernel and is the only tool-level gate. `tiers.yaml` controls placement only: `tier1`, `tier2`, `hide` and `agent_overrides`. KBI has no per-tool permissions. | 0010 d18, 0023 d1 to d4 |
 | `tiers.yaml` gains per-server `hide` lists (root's choice). KBI never hides tools by itself. | 0015 d8 |
 | The `tier1` schema is now a list of `{server, tools}`, a breaking change. | 0012 d17 |
 | `list_namespace_tools` applies the exec gate. | 0012 d18 |
@@ -363,6 +363,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
 - Userdb as the preferred account back end, and nss-systemd alone as the detection rule (ADR-0022).
 - A minimum wire budget of 32 (ADR-0022).
+- `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).
 - Staging directories, the directive allow-list, and policy rendering unit text (0002 d4 and d5).
 - `kbi-apply-accounts`; agent-gateway account tools (`create_agent`, `set_agent_permissions`, `disconnect_agent`) and `user_mgmt.rs`.

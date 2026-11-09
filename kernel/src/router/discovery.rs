@@ -84,16 +84,10 @@ impl Router {
         self.agents[&conn].username().map(str::to_string)
     }
 
-    /// Whether `tool` requires exec: the compiled-in gate, or an extra gate
-    /// from tiers.yaml (ADR-0010 d18).
-    pub(super) fn requires_exec(&self, server: &str, tool: &str) -> bool {
-        is_exec_gated(server, tool) || self.tiers.is_extra_gated(server, tool)
-    }
-
     /// Whether `conn` may see and call `tool` of a server it may use.
     fn tool_visible(&self, conn: ConnId, server: &str, tool: &str) -> bool {
         !self.tiers.is_hidden(server, tool)
-            && (!self.requires_exec(server, tool) || self.agents[&conn].has_exec())
+            && (!is_exec_gated(server, tool) || self.agents[&conn].has_exec())
     }
 
     /// Installed servers `conn` may use.
