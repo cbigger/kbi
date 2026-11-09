@@ -126,7 +126,12 @@ fn init_id(outputs: &[Output], s: SessionId) -> Value {
 fn server_init_ok(id: Value, version: &str) -> Message {
     msg(json!({"jsonrpc":"2.0","id":id,"result":{
         "protocolVersion": version,
-        "capabilities": {"tools":{}},
+        "capabilities": {
+            "tools": {"listChanged": true},
+            "prompts": {"listChanged": true},
+            "resources": {"subscribe": true, "listChanged": true},
+            "completions": {}
+        },
         "serverInfo": {"name":"postgres","version":"2.1.0"},
         "instructions": "Use query for reads."
     }}))
@@ -439,6 +444,7 @@ fn server_handshake_and_queue_flush() {
         Request::new(RequestId::Number(103), "tools/list", None),
         Origin::Listing {
             server: "postgres".into(),
+            kind: ListKind::Tools,
         },
     );
     assert_eq!(
@@ -1142,6 +1148,7 @@ fn server_cancellations_without_a_request_are_dropped() {
 // ── step 4: listings, names, tiers, meta-tools, instructions ────────────────
 
 use super::session::SessionState;
+use super::table::ListKind;
 
 fn tiers(yaml: &str) -> kbi_tiers::TierConfig {
     let (t, warnings) = kbi_tiers::TierConfig::parse(yaml).unwrap();
@@ -1170,23 +1177,34 @@ fn tool_list(names: &[&str]) -> Value {
     json!({ "tools": names.iter().map(|n| tool(n)).collect::<Vec<_>>() })
 }
 
-/// The kernel ID of the listing request in flight for `server`.
-fn listing_request(r: &Router, server: &str) -> Value {
+/// A tools listing key.
+fn tk(server: &str) -> (String, ListKind) {
+    (server.to_string(), ListKind::Tools)
+}
+
+/// The kernel ID of the listing request in flight for `server` and `kind`.
+fn listing_request(r: &Router, server: &str, kind: ListKind) -> Value {
     r.in_flight
         .iter()
-        .find(|(_, e)| matches!(&e.origin, Origin::Listing { server: s } if s == server))
+        .find(|(_, e)| {
+            matches!(&e.origin, Origin::Listing { server: s, kind: k } if s == server && *k == kind)
+        })
         .map(|(id, _)| json!(id))
         .expect("a listing request is in flight")
 }
 
-/// Answer the listing request in flight for `server`, readying its session
-/// first if needed.
+/// Answer the tools listing request in flight for `server`, readying its
+/// session first if needed.
 fn serve(r: &mut Router, server: &str, result: Value) -> Vec<Output> {
-    let s = r.fetches[server].session;
+    serve_kind(r, server, ListKind::Tools, result)
+}
+
+fn serve_kind(r: &mut Router, server: &str, kind: ListKind, result: Value) -> Vec<Output> {
+    let s = r.fetches[&(server.to_string(), kind)].session;
     if r.sessions[&s].state != SessionState::Ready {
         make_ready(r, s);
     }
-    let id = listing_request(r, server);
+    let id = listing_request(r, server, kind);
     r.handle(Input::SessionMessage {
         session: s,
         message: msg(json!({"jsonrpc":"2.0","id":id,"result":result})),
@@ -1265,7 +1283,7 @@ fn initialize_carries_kbi_instructions_for_the_agents_namespaces() {
 fn tools_list_waits_for_tier1_listings_and_follows_pages() {
     let mut r = platform(&["core-fs"], CORE_TIER1);
     agent_with(&mut r, C1, 1000, perms(&[]));
-    let s = r.fetches["core-fs"].session;
+    let s = r.fetches[&tk("core-fs")].session;
     let out = make_ready(&mut r, s);
     let first = requests_on(&out, s, "tools/list");
     assert_eq!(first.len(), 1);
@@ -1356,9 +1374,9 @@ fn a_failed_listing_leaves_only_that_server_out() {
     tools_list(&mut r, C1, json!(1));
     serve(&mut r, "github", tool_list(&["search"]));
 
-    let s = r.fetches["postgres"].session;
+    let s = r.fetches[&tk("postgres")].session;
     make_ready(&mut r, s);
-    let id = listing_request(&r, "postgres");
+    let id = listing_request(&r, "postgres", ListKind::Tools);
     let out = r.handle(Input::SessionMessage {
         session: s,
         message: msg(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"no tools"}})),
@@ -1369,7 +1387,7 @@ fn a_failed_listing_leaves_only_that_server_out() {
     assert!(!names.iter().any(|n| n.starts_with("postgres")));
     // Not cached: the next tools/list tries again.
     tools_list(&mut r, C1, json!(2));
-    assert!(r.fetches.contains_key("postgres"));
+    assert!(r.fetches.contains_key(&tk("postgres")));
 }
 
 #[test]
@@ -1413,9 +1431,9 @@ fn listing_caps_stop_the_fetch_and_are_audited() {
     }
     assert!(r.fetches.is_empty(), "stopped at the page cap");
     assert!(audits(&out).contains(&AuditEvent::ListingTruncated));
-    let listing = &r.listings["postgres"];
+    let listing = &r.listings[&tk("postgres")];
     assert!(listing.truncated);
-    assert_eq!(listing.tools.len(), listings::MAX_LISTING_PAGES as usize);
+    assert_eq!(listing.entries.len(), listings::MAX_LISTING_PAGES as usize);
 }
 
 #[test]
@@ -1465,8 +1483,8 @@ fn duplicates_and_collisions_are_audited() {
     assert!(events.contains(&AuditEvent::DuplicateName));
     assert!(events.contains(&AuditEvent::NameCollision));
     // Both colliding tools stay routable (ADR-0013 d5: none is excluded).
-    let routes: Vec<_> = r.listings["postgres"]
-        .tools
+    let routes: Vec<_> = r.listings[&tk("postgres")]
+        .entries
         .iter()
         .map(|t| t.wire.clone())
         .collect();
@@ -1739,4 +1757,585 @@ fn tools_list_has_no_cursor() {
         names_in(&reply_to(&out, C1)),
         vec!["list_namespace_tools", "read_skill"]
     );
+}
+
+// ── step 5: resources, prompts, completion, subscriptions, list_changed ─────
+
+const C3: ConnId = ConnId(3);
+
+/// An agent that has sent `notifications/initialized`.
+fn ready_with(r: &mut Router, conn: ConnId, uid: u32, p: Permissions) {
+    agent_with(r, conn, uid, p);
+    r.handle(Input::AgentMessage {
+        conn,
+        message: msg(json!({"jsonrpc":"2.0","method":"notifications/initialized"})),
+    });
+}
+
+fn request(r: &mut Router, conn: ConnId, id: Value, method: &str, params: Value) -> Vec<Output> {
+    r.handle(Input::AgentMessage {
+        conn,
+        message: msg(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})),
+    })
+}
+
+fn server_says(r: &mut Router, s: SessionId, v: Value) -> Vec<Output> {
+    r.handle(Input::SessionMessage {
+        session: s,
+        message: msg(v),
+    })
+}
+
+/// The agent's session for `server`.
+fn session_of(r: &Router, uid: u32, target: SessionTarget) -> SessionId {
+    r.session_index[&(SessionOwner::Agent(uid), target)]
+}
+
+fn notifications_to(out: &[Output], conn: ConnId) -> Vec<String> {
+    sent_to(out, Dest::Agent(conn))
+        .into_iter()
+        .filter(|m| m.get("id").is_none())
+        .map(|m| m["method"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A ready session for `server` on uid 1000, opened by a resources/read
+/// that is answered and discarded.
+fn ready_session(r: &mut Router, server: &str) -> SessionId {
+    let out = request(
+        r,
+        C1,
+        json!("warm"),
+        "resources/read",
+        json!({"uri": format!("kbi://{server}/warm://up")}),
+    );
+    let (s, _) = opened(&out).unwrap();
+    let out = make_ready(r, s);
+    let read = &requests_on(&out, s, "resources/read")[0];
+    server_says(
+        r,
+        s,
+        json!({"jsonrpc":"2.0","id":read["id"],"result":{"contents":[]}}),
+    );
+    s
+}
+
+#[test]
+fn prompts_list_aggregates_permitted_servers() {
+    let mut r = platform(
+        &["github", "postgres", "secret"],
+        "hide:\n  github: [nuke]\n",
+    );
+    agent_with(&mut r, C1, 1000, perms(&["github", "postgres"]));
+    let out = request(&mut r, C1, json!(1), "prompts/list", json!({}));
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+    assert!(!r
+        .fetches
+        .contains_key(&("secret".into(), ListKind::Prompts)));
+    let prompts = |names: &[&str]| json!({"prompts": names.iter().map(|n| json!({"name": n, "description": "d"})).collect::<Vec<_>>()});
+    serve_kind(
+        &mut r,
+        "github",
+        ListKind::Prompts,
+        prompts(&["review", "nuke"]),
+    );
+    let out = serve_kind(
+        &mut r,
+        "postgres",
+        ListKind::Prompts,
+        prompts(&["audit_report", "weekly.summary"]),
+    );
+    let resp = reply_to(&out, C1);
+    let listed = resp["result"]["prompts"].as_array().unwrap();
+    let names: Vec<&str> = listed.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names[..2], ["github__review", "postgres__audit_report"]);
+    assert_eq!(names.len(), 3, "the hidden prompt is not listed");
+    assert_eq!(listed[2]["_meta"]["dev.kbi/originalName"], "weekly.summary");
+
+    // Hidden prompts cannot be fetched either.
+    let out = request(
+        &mut r,
+        C1,
+        json!(2),
+        "prompts/get",
+        json!({"name":"github__nuke"}),
+    );
+    assert_eq!(
+        reply_to(&out, C1)["error"]["data"],
+        "unknown prompt: github__nuke"
+    );
+    assert!(audits(&out).contains(&AuditEvent::RequestDenied));
+}
+
+#[test]
+fn resources_and_templates_are_listed_with_kbi_uris() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    request(&mut r, C1, json!(1), "resources/list", json!({}));
+    let out = serve_kind(
+        &mut r,
+        "notes",
+        ListKind::Resources,
+        json!({"resources":[{"uri":"file:///home/u/a.md","name":"a"}]}),
+    );
+    assert_eq!(
+        reply_to(&out, C1)["result"],
+        json!({"resources":[{"uri":"kbi://notes/file:///home/u/a.md","name":"a"}]})
+    );
+    request(&mut r, C1, json!(2), "resources/templates/list", json!({}));
+    let out = serve_kind(
+        &mut r,
+        "notes",
+        ListKind::Templates,
+        json!({"resourceTemplates":[{"uriTemplate":"file:///{path}","name":"file"}]}),
+    );
+    assert_eq!(
+        reply_to(&out, C1)["result"]["resourceTemplates"][0]["uriTemplate"],
+        "kbi://notes/file:///{path}"
+    );
+    let out = request(
+        &mut r,
+        C1,
+        json!(3),
+        "resources/list",
+        json!({"cursor":"x"}),
+    );
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32602);
+}
+
+#[test]
+fn listings_a_server_does_not_offer_are_empty_without_asking() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let out = request(&mut r, C1, json!(1), "prompts/list", json!({}));
+    let (s, _) = opened(&out).unwrap();
+    let out = r.handle(Input::SessionConnected { session: s });
+    let id = init_id(&out, s);
+    // A server with tools only.
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"notes"}}}),
+    );
+    assert!(requests_on(&out, s, "prompts/list").is_empty());
+    assert_eq!(reply_to(&out, C1)["result"], json!({"prompts": []}));
+    // Once the session is ready, it is not asked at all.
+    r.listings.clear();
+    let out = request(&mut r, C1, json!(2), "resources/list", json!({}));
+    assert!(sent_to(&out, Dest::Session(s)).is_empty());
+    assert_eq!(reply_to(&out, C1)["result"], json!({"resources": []}));
+}
+
+#[test]
+fn resources_read_reverses_and_rewrites_uris() {
+    let mut r = platform(&["notes", "secret"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "resources/read",
+        json!({"uri":"kbi://notes/file:///home/u/a.md?x=1#y"}),
+    );
+    let (s, _) = opened(&out).unwrap();
+    let out = make_ready(&mut r, s);
+    let read = &requests_on(&out, s, "resources/read")[0];
+    // Verbatim: ? and # are not interpreted (ADR-0013 d13).
+    assert_eq!(read["params"]["uri"], "file:///home/u/a.md?x=1#y");
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":read["id"],"result":{"contents":[{"uri":"file:///home/u/a.md?x=1#y","text":"hello"}]}}),
+    );
+    let resp = reply_to(&out, C1);
+    assert_eq!(resp["id"], 1);
+    assert_eq!(
+        resp["result"]["contents"][0]["uri"],
+        "kbi://notes/file:///home/u/a.md?x=1#y"
+    );
+
+    for (uri, code) in [
+        ("file:///home/u/a.md", -32002),
+        ("kbi://ghost/file:///x", -32002),
+        ("kbi://secret/file:///x", -32003),
+    ] {
+        let out = request(
+            &mut r,
+            C1,
+            json!(uri),
+            "resources/read",
+            json!({"uri": uri}),
+        );
+        assert_eq!(reply_to(&out, C1)["error"]["code"], code, "{uri}");
+        assert!(opened(&out).is_none());
+    }
+}
+
+#[test]
+fn tool_results_rewrite_links_but_not_structured_content() {
+    let mut r = router();
+    let (s, call) = one_call_in_flight(&mut r);
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":call["id"],"result":{
+            "content":[{"type":"resource_link","uri":"db://t/1","name":"row"}],
+            "structuredContent":{"uri":"db://t/1"}
+        }}),
+    );
+    let sent = reply_to(&out, C1);
+    let link = &sent["result"]["content"][0];
+    assert_eq!(link["uri"], "kbi://postgres/db://t/1");
+    assert_eq!(link["_meta"]["dev.kbi/originalUri"], "db://t/1");
+    assert_eq!(sent["result"]["structuredContent"]["uri"], "db://t/1");
+}
+
+#[test]
+fn prompts_get_routes_by_wire_name_and_rewrites_messages() {
+    let mut r = platform(&["postgres"], "");
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    request(&mut r, C1, json!(1), "prompts/list", json!({}));
+    serve_kind(
+        &mut r,
+        "postgres",
+        ListKind::Prompts,
+        json!({"prompts":[{"name":"weekly.summary"}]}),
+    );
+    let wire = r.listings[&("postgres".to_string(), ListKind::Prompts)].entries[0]
+        .wire
+        .clone();
+    let s = session_of(&r, 1000, installed("postgres"));
+    let out = request(
+        &mut r,
+        C1,
+        json!(2),
+        "prompts/get",
+        json!({"name": wire, "arguments": {"week": "45"}}),
+    );
+    let get = &requests_on(&out, s, "prompts/get")[0];
+    assert_eq!(
+        get["params"],
+        json!({"name":"weekly.summary","arguments":{"week":"45"}})
+    );
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":get["id"],"result":{"messages":[
+            {"role":"user","content":{"type":"resource","resource":{"uri":"db://report","text":"…"}}}
+        ]}}),
+    );
+    let resp = reply_to(&out, C1);
+    assert_eq!(
+        resp["result"]["messages"][0]["content"]["resource"]["uri"],
+        "kbi://postgres/db://report"
+    );
+    let out = request(&mut r, C1, json!(3), "prompts/get", json!({}));
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32602);
+}
+
+#[test]
+fn completion_reverses_prompt_and_resource_references() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "completion/complete",
+        json!({"ref":{"type":"ref/resource","uri":"kbi://notes/file:///{path}"},"argument":{"name":"path","value":"no"}}),
+    );
+    let c = &requests_on(&out, s, "completion/complete")[0];
+    assert_eq!(
+        c["params"]["ref"],
+        json!({"type":"ref/resource","uri":"file:///{path}"})
+    );
+    assert_eq!(c["params"]["argument"], json!({"name":"path","value":"no"}));
+
+    let out = request(
+        &mut r,
+        C1,
+        json!(2),
+        "completion/complete",
+        json!({"ref":{"type":"ref/prompt","name":"notes__summarize"},"argument":{"name":"x","value":""}}),
+    );
+    let c = &requests_on(&out, s, "completion/complete")[0];
+    assert_eq!(c["params"]["ref"]["name"], "summarize");
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":c["id"],"result":{"completion":{"values":["notes"]}}}),
+    );
+    assert_eq!(
+        reply_to(&out, C1)["result"]["completion"]["values"][0],
+        "notes"
+    );
+
+    let out = request(
+        &mut r,
+        C1,
+        json!(3),
+        "completion/complete",
+        json!({"ref":{"type":"ref/other"}}),
+    );
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32602);
+}
+
+#[test]
+fn subscriptions_are_counted_per_session_and_updates_go_to_subscribers() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    agent_with(&mut r, C2, 1000, perms(&["notes"]));
+    agent_with(&mut r, C3, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let uri = json!({"uri":"kbi://notes/file:///a"});
+
+    let out = request(&mut r, C1, json!(1), "resources/subscribe", uri.clone());
+    let sub = &requests_on(&out, s, "resources/subscribe")[0];
+    assert_eq!(sub["params"]["uri"], "file:///a");
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":sub["id"],"result":{}}),
+    );
+    assert_eq!(reply_to(&out, C1)["result"], json!({}));
+
+    // The same account again: answered by the kernel, not the server.
+    let out = request(&mut r, C2, json!(1), "resources/subscribe", uri.clone());
+    assert!(sent_to(&out, Dest::Session(s)).is_empty());
+    assert_eq!(reply_to(&out, C2)["result"], json!({}));
+
+    let updated = json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///a"}});
+    let out = server_says(&mut r, s, updated.clone());
+    for conn in [C1, C2] {
+        let n = &sent_to(&out, Dest::Agent(conn))[0];
+        assert_eq!(n["params"]["uri"], "kbi://notes/file:///a");
+    }
+    assert!(
+        sent_to(&out, Dest::Agent(C3)).is_empty(),
+        "C3 did not subscribe"
+    );
+
+    // Unsubscribing: the server hears only when the last subscriber leaves.
+    let out = request(&mut r, C1, json!(2), "resources/unsubscribe", uri.clone());
+    assert!(sent_to(&out, Dest::Session(s)).is_empty());
+    assert_eq!(reply_to(&out, C1)["result"], json!({}));
+    let out = request(&mut r, C3, json!(2), "resources/unsubscribe", uri.clone());
+    assert_eq!(reply_to(&out, C3)["result"], json!({}), "idempotent");
+    let out = request(&mut r, C2, json!(2), "resources/unsubscribe", uri.clone());
+    assert_eq!(
+        requests_on(&out, s, "resources/unsubscribe")[0]["params"]["uri"],
+        "file:///a"
+    );
+
+    let out = server_says(&mut r, s, updated);
+    assert!(sent_to(&out, Dest::Agent(C2)).is_empty());
+    assert!(audits(&out).contains(&AuditEvent::NotificationDropped));
+}
+
+#[test]
+fn updates_are_accepted_only_on_the_subscribing_session() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s1 = ready_session(&mut r, "notes");
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "resources/subscribe",
+        json!({"uri":"kbi://notes/file:///a"}),
+    );
+    let sub = &requests_on(&out, s1, "resources/subscribe")[0];
+    server_says(
+        &mut r,
+        s1,
+        json!({"jsonrpc":"2.0","id":sub["id"],"result":{}}),
+    );
+
+    // Another account's session of the same server claims an update.
+    let s2 = open(&mut r, SessionOwner::Agent(1001), installed("notes"));
+    make_ready(&mut r, s2);
+    let out = server_says(
+        &mut r,
+        s2,
+        json!({"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///a"}}),
+    );
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
+}
+
+#[test]
+fn a_refused_subscription_is_not_recorded() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "resources/subscribe",
+        json!({"uri":"kbi://notes/file:///a"}),
+    );
+    let sub = &requests_on(&out, s, "resources/subscribe")[0];
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":sub["id"],"error":{"code":-32002,"message":"no such resource"}}),
+    );
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32002);
+    assert!(r.subscriptions.is_empty());
+}
+
+#[test]
+fn disconnect_and_session_loss_release_subscriptions() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "resources/subscribe",
+        json!({"uri":"kbi://notes/file:///a"}),
+    );
+    let sub = &requests_on(&out, s, "resources/subscribe")[0];
+    server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":sub["id"],"result":{}}),
+    );
+
+    let out = r.handle(Input::AgentClosed {
+        conn: C1,
+        reason: CloseReason::Eof,
+    });
+    let unsub = &requests_on(&out, s, "resources/unsubscribe")[0];
+    assert_eq!(unsub["params"]["uri"], "file:///a");
+    assert!(r.subscriptions.is_empty());
+    // The kernel's own request: the reply is absorbed without an audit.
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":unsub["id"],"result":{}}),
+    );
+    assert!(out.is_empty());
+
+    agent_with(&mut r, C2, 1000, perms(&["notes"]));
+    let out = request(
+        &mut r,
+        C2,
+        json!(1),
+        "resources/subscribe",
+        json!({"uri":"kbi://notes/file:///b"}),
+    );
+    let sub = &requests_on(&out, s, "resources/subscribe")[0];
+    server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":sub["id"],"result":{}}),
+    );
+    r.handle(Input::SessionClosed {
+        session: s,
+        reason: CloseReason::Eof,
+    });
+    assert!(r.subscriptions.is_empty());
+}
+
+#[test]
+fn list_changed_refreshes_and_tells_agents_that_can_see_it() {
+    let yaml = "tier1:\n  - server: postgres\n    tools: [query, explain]\n";
+    let mut r = platform(&["postgres"], yaml);
+    ready_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let bob = Permissions {
+        username: Some("bob".into()),
+        ..perms(&[])
+    };
+    ready_with(&mut r, C2, 1001, bob);
+    serve(&mut r, "postgres", tool_list(&["query"]));
+    let s = session_of(&r, 1000, installed("postgres"));
+
+    let changed = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+    let out = server_says(&mut r, s, changed.clone());
+    assert_eq!(requests_on(&out, s, "tools/list").len(), 1);
+    let out = serve(&mut r, "postgres", tool_list(&["query", "explain"]));
+    assert_eq!(
+        notifications_to(&out, C1),
+        vec!["notifications/tools/list_changed"]
+    );
+    assert!(notifications_to(&out, C2).is_empty(), "bob has no access");
+    assert_eq!(
+        r.table.tool("postgres__explain").unwrap().original,
+        "explain"
+    );
+
+    // An identical listing is not a change.
+    server_says(&mut r, s, changed);
+    let out = serve(&mut r, "postgres", tool_list(&["query", "explain"]));
+    assert!(notifications_to(&out, C1).is_empty());
+}
+
+#[test]
+fn list_changed_during_a_fetch_fetches_again() {
+    let mut r = platform(
+        &["postgres"],
+        "tier1:\n  - server: postgres\n    tools: [a, b]\n",
+    );
+    ready_with(&mut r, C1, 1000, perms(&["postgres"]));
+    serve(&mut r, "postgres", tool_list(&["a"]));
+    let s = session_of(&r, 1000, installed("postgres"));
+    let changed = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+    server_says(&mut r, s, changed.clone());
+    let out = server_says(&mut r, s, changed);
+    assert!(
+        requests_on(&out, s, "tools/list").is_empty(),
+        "one fetch at a time"
+    );
+    let out = serve(&mut r, "postgres", tool_list(&["a"]));
+    assert_eq!(requests_on(&out, s, "tools/list").len(), 1, "fetched again");
+    let out = serve(&mut r, "postgres", tool_list(&["a", "b"]));
+    assert_eq!(
+        notifications_to(&out, C1),
+        vec!["notifications/tools/list_changed"]
+    );
+}
+
+#[test]
+fn list_changed_for_an_unloaded_listing_waits_until_needed() {
+    let mut r = platform(&["notes"], "");
+    ready_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","method":"notifications/prompts/list_changed"}),
+    );
+    assert!(out.is_empty());
+    assert!(r.fetches.is_empty());
+}
+
+#[test]
+fn tier_and_catalog_changes_notify_initialized_agents() {
+    let mut r = platform(&["postgres"], "");
+    ready_with(&mut r, C1, 1000, perms(&["postgres"]));
+    agent_with(&mut r, C2, 1000, perms(&["postgres"]));
+    let out = r.handle(Input::TiersUpdated { tiers: tiers("") });
+    assert!(out.is_empty(), "unchanged");
+    let out = r.handle(Input::TiersUpdated {
+        tiers: tiers("hide:\n  postgres: [drop]\n"),
+    });
+    assert_eq!(
+        notifications_to(&out, C1),
+        vec![
+            "notifications/prompts/list_changed",
+            "notifications/tools/list_changed"
+        ]
+    );
+    assert!(
+        sent_to(&out, Dest::Agent(C2)).is_empty(),
+        "C2 is not initialized"
+    );
+    let out = r.handle(Input::CatalogUpdated {
+        catalog: catalog(&["postgres", "notes"]),
+    });
+    assert_eq!(notifications_to(&out, C1).len(), 3);
 }

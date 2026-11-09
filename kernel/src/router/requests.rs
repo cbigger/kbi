@@ -9,9 +9,10 @@
 use serde_json::{json, Value};
 
 use super::discovery::is_meta_tool;
-use super::errors::{permission_denied, unavailable, unknown_tool};
+use super::errors::{permission_denied, unavailable, unknown_prompt, unknown_tool};
+use super::rewrite;
 use super::session::{Origin, SessionState};
-use super::table::ToolRoute;
+use super::table::{ListKind, Route};
 use super::{AuditEvent, ConnId, Dest, Router, SessionId};
 use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
 use crate::mcp::protocol;
@@ -36,6 +37,9 @@ pub(super) struct InFlight {
     pub progress_key: Option<String>,
     /// Cancelled by the agent; any response is ignored.
     pub cancelled: bool,
+    /// For a forwarded `resources/subscribe`: the original URI, so a failed
+    /// subscription is not recorded.
+    pub subscription: Option<String>,
 }
 
 /// Kernel request IDs in the order they were issued, so outputs are
@@ -104,12 +108,13 @@ impl Router {
                 agent_progress_token,
                 progress_key,
                 cancelled: false,
+                subscription: None,
             },
         );
     }
 
     /// Forget an in-flight request and its indexes.
-    fn forget(&mut self, kernel_id: &RequestId) -> Option<InFlight> {
+    pub(super) fn forget(&mut self, kernel_id: &RequestId) -> Option<InFlight> {
         let entry = self.in_flight.remove(kernel_id)?;
         if let Some(key) = &entry.progress_key {
             self.progress.remove(&(entry.session, key.clone()));
@@ -134,8 +139,18 @@ impl Router {
             return self.respond_error(Dest::Agent(conn), Some(req.id), error);
         }
         match req.method.as_str() {
-            protocol::METHOD_TOOLS_LIST => self.agent_tools_list(conn, req),
+            protocol::METHOD_TOOLS_LIST => self.agent_list(conn, req, ListKind::Tools),
+            protocol::METHOD_PROMPTS_LIST => self.agent_list(conn, req, ListKind::Prompts),
+            protocol::METHOD_RESOURCES_LIST => self.agent_list(conn, req, ListKind::Resources),
+            protocol::METHOD_RESOURCES_TEMPLATES_LIST => {
+                self.agent_list(conn, req, ListKind::Templates)
+            }
             protocol::METHOD_TOOLS_CALL => self.route_tool_call(conn, req),
+            protocol::METHOD_PROMPTS_GET => self.route_prompt_get(conn, req),
+            protocol::METHOD_RESOURCES_READ => self.route_resource_read(conn, req),
+            protocol::METHOD_RESOURCES_SUBSCRIBE => self.route_subscribe(conn, req),
+            protocol::METHOD_RESOURCES_UNSUBSCRIBE => self.route_unsubscribe(conn, req),
+            protocol::METHOD_COMPLETION_COMPLETE => self.route_completion(conn, req),
             method => {
                 let error = RpcError::method_not_found(method);
                 self.respond_error(Dest::Agent(conn), Some(req.id), error);
@@ -143,20 +158,93 @@ impl Router {
         }
     }
 
-    /// Resolve a wire name: the routing table first; for an installed server
-    /// whose listing has no entry, the fallback split (ADR-0013 d10).
-    fn resolve_tool(&self, wire: &str) -> Option<ToolRoute> {
-        let route = match self.table.tool(wire) {
+    /// Resolve a tool or prompt wire name: the routing table first; for an
+    /// installed server whose listing has no entry, the fallback split
+    /// (ADR-0013 d10).
+    pub(super) fn resolve(&self, kind: ListKind, wire: &str) -> Option<Route> {
+        let route = match self.table.route(kind, wire) {
             Some(route) => route.clone(),
             None => {
                 let (server, original) = self.settings.wire.split_fallback(wire)?;
-                ToolRoute {
+                Route {
                     server: server.to_string(),
                     original: original.to_string(),
                 }
             }
         };
         self.catalog.contains(&route.server).then_some(route)
+    }
+
+    /// Whether `conn` may use `original` of `route.server` (a tool, prompt or
+    /// resource). A denial is audited and returned as the agent's error.
+    /// Hidden tools and prompts are neither listed nor usable (ADR-0015 d8):
+    /// to the agent they do not exist.
+    pub(super) fn check_access(
+        &mut self,
+        conn: ConnId,
+        kind: ListKind,
+        shown_as: &str,
+        route: &Route,
+    ) -> Result<(), RpcError> {
+        let agent = &self.agents[&conn];
+        let uid = agent.peer.uid;
+        let hidden = kind.is_named() && self.tiers.is_hidden(&route.server, &route.original);
+        let denial = if !agent.may_use(&route.server) {
+            Some(format!("no access to server {}", route.server))
+        } else if hidden {
+            Some(format!("{shown_as} is hidden by tiers.yaml"))
+        } else if kind == ListKind::Tools
+            && is_exec_gated(&route.server, &route.original)
+            && !agent.has_exec()
+        {
+            Some(format!("{shown_as} requires exec"))
+        } else {
+            None
+        };
+        let Some(reason) = denial else {
+            return Ok(());
+        };
+        self.audit(
+            AuditEvent::RequestDenied,
+            json!({ "conn": conn.to_string(), "uid": uid, "target": shown_as, "reason": reason }),
+        );
+        Err(match (hidden, kind) {
+            (true, ListKind::Prompts) => unknown_prompt(shown_as),
+            (true, _) => unknown_tool(shown_as),
+            (false, _) => permission_denied(&reason),
+        })
+    }
+
+    /// The session for `conn` and `server`, or an error sent to the agent.
+    pub(super) fn session_or_respond(
+        &mut self,
+        conn: ConnId,
+        id: &RequestId,
+        server: &str,
+    ) -> Option<SessionId> {
+        match self.agent_session(conn, server) {
+            Ok(session) => Some(session),
+            Err(reason) => {
+                let error = unavailable(server, &reason);
+                self.respond_error(Dest::Agent(conn), Some(id.clone()), error);
+                None
+            }
+        }
+    }
+
+    /// Forward an agent request on `session` under a fresh kernel ID.
+    pub(super) fn forward(
+        &mut self,
+        conn: ConnId,
+        original_id: RequestId,
+        session: SessionId,
+        method: &str,
+        params: Value,
+    ) -> RequestId {
+        let kernel_id = self.next_request_id();
+        let request = Request::new(kernel_id.clone(), method, Some(params));
+        self.submit(session, request, Origin::Agent { conn, original_id });
+        kernel_id
     }
 
     fn route_tool_call(&mut self, conn: ConnId, req: Request) {
@@ -184,57 +272,20 @@ impl Router {
                 .unwrap_or_else(|| json!({}));
             return self.meta_tool_call(conn, req.id, &wire, args);
         }
-        let Some(route) = self.resolve_tool(&wire) else {
+        let Some(route) = self.resolve(ListKind::Tools, &wire) else {
             self.respond_error(dest, Some(req.id), unknown_tool(&wire));
             return;
         };
-        let agent = &self.agents[&conn];
-        let uid = agent.peer.uid;
-        let hidden = self.tiers.is_hidden(&route.server, &route.original);
-        let denial = if !agent.may_use(&route.server) {
-            Some(format!("no access to server {}", route.server))
-        } else if hidden {
-            Some(format!("{wire} is hidden by tiers.yaml"))
-        } else if is_exec_gated(&route.server, &route.original) && !agent.has_exec() {
-            Some(format!("{wire} requires exec"))
-        } else {
-            None
-        };
-        if let Some(reason) = denial {
-            self.audit(
-                AuditEvent::RequestDenied,
-                json!({ "conn": conn.to_string(), "uid": uid, "tool": wire, "reason": reason }),
-            );
-            // Hidden tools are neither listed nor callable (ADR-0015 d8): to
-            // the agent they do not exist.
-            let error = if hidden {
-                unknown_tool(&wire)
-            } else {
-                permission_denied(&reason)
-            };
-            self.respond_error(dest, Some(req.id), error);
-            return;
+        if let Err(error) = self.check_access(conn, ListKind::Tools, &wire, &route) {
+            return self.respond_error(dest, Some(req.id), error);
         }
-        let session = match self.agent_session(conn, &route.server) {
-            Ok(session) => session,
-            Err(reason) => {
-                let error = unavailable(&route.server, &reason);
-                return self.respond_error(dest, Some(req.id), error);
-            }
+        let Some(session) = self.session_or_respond(conn, &req.id, &route.server) else {
+            return;
         };
-
+        // Tool arguments are opaque: only the name is rewritten (ADR-0013 d17).
         let mut params = req.params.unwrap_or_else(|| json!({}));
         params["name"] = json!(route.original);
-        let kernel_id = self.next_request_id();
-        let request = Request::new(kernel_id, protocol::METHOD_TOOLS_CALL, Some(params));
-        self.submit(
-            session,
-            request,
-            Origin::Agent {
-                conn,
-                original_id: req.id,
-            },
-        );
+        self.forward(conn, req.id, session, protocol::METHOD_TOOLS_CALL, params);
     }
 
     /// `notifications/cancelled` from an agent (ADR-0007 d18).
@@ -352,11 +403,22 @@ impl Router {
         }
         match entry.origin {
             Origin::Agent { conn, original_id } => {
+                if let Some(uri) = &entry.subscription {
+                    if resp.error.is_some() {
+                        self.subscription_failed(session, uri, conn);
+                    }
+                }
                 if self.agents.contains_key(&conn) {
-                    let forwarded = Response {
+                    let mut forwarded = Response {
                         id: Some(original_id),
                         ..resp
                     };
+                    // Server URIs in results become kbi:// URIs (ADR-0013 d15).
+                    let server = self.sessions.get(&session).map(|s| s.target.server());
+                    if let (Some(server), Some(result)) = (server, forwarded.result.as_mut()) {
+                        let scheme = &self.settings.resource_scheme;
+                        rewrite::result(scheme, server, &entry.method, result);
+                    }
                     self.send(Dest::Agent(conn), Message::Response(forwarded));
                 }
             }
@@ -369,15 +431,24 @@ impl Router {
                     self.skill_response(conn, original_id, &server, resp);
                 }
             }
-            Origin::Listing { server } => self.listing_response(server, resp),
+            Origin::Listing { server, kind } => self.listing_response(server, kind, resp),
+            Origin::Internal => {}
         }
     }
 
-    /// A notification from a server. Progress and cancellation are accepted
-    /// only for state owned by this session (ADR-0007 d17).
+    /// A notification from a server. Progress, cancellation and resource
+    /// updates are accepted only for state owned by this session
+    /// (ADR-0007 d17).
     pub(super) fn route_server_notification(&mut self, session: SessionId, n: Notification) {
         match n.method.as_str() {
             protocol::NOTIF_PROGRESS => self.server_progress(session, n),
+            protocol::NOTIF_RESOURCES_UPDATED => self.resource_updated(session, n),
+            protocol::NOTIF_TOOLS_LIST_CHANGED => self.refresh(session, ListKind::Tools),
+            protocol::NOTIF_PROMPTS_LIST_CHANGED => self.refresh(session, ListKind::Prompts),
+            protocol::NOTIF_RESOURCES_LIST_CHANGED => {
+                self.refresh(session, ListKind::Resources);
+                self.refresh(session, ListKind::Templates);
+            }
             protocol::NOTIF_CANCELLED => {
                 // Only requests the server sent to the kernel can be cancelled
                 // by the server; none exist before Phase 11.
@@ -447,7 +518,8 @@ impl Router {
                         );
                     }
                 }
-                Origin::Listing { server } => self.fetch_failed(&server, reason),
+                Origin::Listing { server, kind } => self.fetch_failed(&server, kind, reason),
+                Origin::Internal => {}
             }
         }
     }

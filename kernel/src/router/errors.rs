@@ -20,6 +20,21 @@ pub fn unknown_tool(name: &str) -> RpcError {
     RpcError::invalid_params(format!("unknown tool: {name}"))
 }
 
+pub fn unknown_prompt(name: &str) -> RpcError {
+    RpcError::invalid_params(format!("unknown prompt: {name}"))
+}
+
+/// MCP's code for a resource that does not exist.
+pub const RESOURCE_NOT_FOUND: i64 = -32002;
+
+pub fn resource_not_found(uri: &str) -> RpcError {
+    RpcError {
+        code: RESOURCE_NOT_FOUND,
+        message: "resource not found".into(),
+        data: Some(json!({ "uri": uri })),
+    }
+}
+
 /// The error sent to an agent whose request cannot reach its server.
 pub fn unavailable(server: &str, reason: &str) -> RpcError {
     RpcError {

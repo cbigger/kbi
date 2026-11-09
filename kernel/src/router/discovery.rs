@@ -1,7 +1,9 @@
-//! What an agent sees: the aggregated `tools/list`, the meta-tools and KBI
+//! What an agent sees: the aggregated listings, the meta-tools and KBI
 //! instructions (architecture.md section 7; ADR-0019).
 //!
 //! - `tools/list` holds the agent's Tier 1 tools and the two meta-tools.
+//! - `prompts/list`, `resources/list` and `resources/templates/list` hold
+//!   everything from the agent's permitted servers (architecture.md 7.1).
 //! - Every other permitted server is a namespace, named in KBI instructions
 //!   and opened on demand with `list_namespace_tools` and `read_skill`.
 //! - Hide lists and the exec gate apply everywhere, and nothing reveals a
@@ -13,9 +15,10 @@ use serde_json::{json, Value};
 
 use super::errors::unavailable;
 use super::instructions::{self, sanitize_summary};
-use super::listings::PendingOp;
+use super::listings::{ListKey, PendingOp};
 use super::requests::is_exec_gated;
 use super::session::Origin;
+use super::table::ListKind;
 use super::{ConnId, Dest, Router};
 use crate::jsonrpc::types::{Request, RequestId, Response, RpcError};
 use crate::mcp::protocol;
@@ -84,14 +87,27 @@ impl Router {
         self.agents[&conn].username().map(str::to_string)
     }
 
-    /// Whether `conn` may see and call `tool` of a server it may use.
-    fn tool_visible(&self, conn: ConnId, server: &str, tool: &str) -> bool {
-        !self.tiers.is_hidden(server, tool)
-            && (!is_exec_gated(server, tool) || self.agents[&conn].has_exec())
+    /// Whether `conn` may see and use an entry of a server it may use:
+    /// hide lists apply to tools and prompts, the exec gate to tools.
+    pub(super) fn entry_visible(
+        &self,
+        conn: ConnId,
+        server: &str,
+        kind: ListKind,
+        original: &str,
+    ) -> bool {
+        match kind {
+            ListKind::Tools => {
+                !self.tiers.is_hidden(server, original)
+                    && (!is_exec_gated(server, original) || self.agents[&conn].has_exec())
+            }
+            ListKind::Prompts => !self.tiers.is_hidden(server, original),
+            ListKind::Resources | ListKind::Templates => true,
+        }
     }
 
     /// Installed servers `conn` may use.
-    fn permitted(&self, conn: ConnId) -> impl Iterator<Item = &String> + '_ {
+    pub(super) fn permitted(&self, conn: ConnId) -> impl Iterator<Item = &String> + '_ {
         let agent = &self.agents[&conn];
         self.catalog
             .servers
@@ -127,42 +143,67 @@ impl Router {
     /// Start fetching Tier 1 listings as soon as the agent is known
     /// (ADR-0015 d5), so its first `tools/list` is quick.
     pub(super) fn prefetch_tier1(&mut self, conn: ConnId) {
-        let servers = self.tier1_servers(conn);
-        self.ensure_listings(conn, &servers);
+        let keys = self.list_keys(conn, ListKind::Tools);
+        self.ensure_listings(conn, &keys);
     }
 
-    // ── tools/list ──────────────────────────────────────────────────────────
+    /// The servers whose listings of `kind` make up `conn`'s aggregated
+    /// listing: Tier 1 servers for tools, every permitted server otherwise.
+    fn list_servers(&self, conn: ConnId, kind: ListKind) -> BTreeSet<String> {
+        match kind {
+            ListKind::Tools => self.tier1_servers(conn),
+            _ => self.permitted(conn).cloned().collect(),
+        }
+    }
 
-    pub(super) fn agent_tools_list(&mut self, conn: ConnId, req: Request) {
+    fn list_keys(&self, conn: ConnId, kind: ListKind) -> BTreeSet<ListKey> {
+        self.list_servers(conn, kind)
+            .into_iter()
+            .map(|s| (s, kind))
+            .collect()
+    }
+
+    // ── aggregated listings ─────────────────────────────────────────────────
+
+    /// `tools/list`, `prompts/list`, `resources/list` or
+    /// `resources/templates/list` from an agent.
+    pub(super) fn agent_list(&mut self, conn: ConnId, req: Request, kind: ListKind) {
         if req.params.as_ref().and_then(|p| p.get("cursor")).is_some() {
-            let error =
-                RpcError::invalid_params("tools/list is a single page; no cursor was issued");
+            let error = RpcError::invalid_params(format!(
+                "{} is a single page; no cursor was issued",
+                req.method
+            ));
             return self.respond_error(Dest::Agent(conn), Some(req.id), error);
         }
-        let servers = self.tier1_servers(conn);
-        let (waiting, failed) = self.ensure_listings(conn, &servers);
-        self.answer_when_listed(conn, req.id, PendingOp::ToolsList, waiting, failed);
+        let keys = self.list_keys(conn, kind);
+        let (waiting, failed) = self.ensure_listings(conn, &keys);
+        self.answer_when_listed(conn, req.id, PendingOp::List(kind), waiting, failed);
     }
 
-    /// The agent's Tier 1 tools, by server name then listing order, followed
-    /// by the meta-tools. One page, no cursor (ADR-0018 d5).
-    pub(super) fn answer_tools_list(&mut self, conn: ConnId, id: RequestId) {
+    /// One aggregated listing, by server name then listing order. Tools are
+    /// the Tier 1 ones, followed by the meta-tools. One page, no cursor
+    /// (ADR-0018 d5).
+    pub(super) fn answer_list(&mut self, conn: ConnId, id: RequestId, kind: ListKind) {
         let user = self.username(conn);
-        let mut tools = Vec::new();
-        for server in self.tier1_servers(conn) {
-            let Some(listing) = self.listings.get(&server) else {
+        let mut items = Vec::new();
+        for server in self.list_servers(conn, kind) {
+            let Some(listing) = self.listings.get(&(server.clone(), kind)) else {
                 continue;
             };
-            for t in &listing.tools {
-                if self.tiers.is_tier1(&server, &t.original, user.as_deref())
-                    && self.tool_visible(conn, &server, &t.original)
-                {
-                    tools.push(t.for_agent());
+            for e in &listing.entries {
+                let placed = kind != ListKind::Tools
+                    || self.tiers.is_tier1(&server, &e.original, user.as_deref());
+                if placed && self.entry_visible(conn, &server, kind, &e.original) {
+                    items.push(e.for_agent(kind));
                 }
             }
         }
-        tools.extend(meta_tools());
-        self.respond(Dest::Agent(conn), id, json!({ "tools": tools }));
+        if kind == ListKind::Tools {
+            items.extend(meta_tools());
+        }
+        let mut result = serde_json::Map::new();
+        result.insert(kind.result_key().to_string(), Value::Array(items));
+        self.respond(Dest::Agent(conn), id, Value::Object(result));
     }
 
     // ── meta-tools ──────────────────────────────────────────────────────────
@@ -199,7 +240,7 @@ impl Router {
                 self.respond(Dest::Agent(conn), id, result);
             }
             (LIST_NAMESPACE_TOOLS, Some(server)) => {
-                let wanted = BTreeSet::from([server.clone()]);
+                let wanted = BTreeSet::from([(server.clone(), ListKind::Tools)]);
                 let (waiting, failed) = self.ensure_listings(conn, &wanted);
                 let op = PendingOp::NamespaceTools { server };
                 self.answer_when_listed(conn, id, op, waiting, failed);
@@ -215,14 +256,14 @@ impl Router {
     /// `list_namespace_tools` for one namespace: every tool the agent may
     /// see, with its wire and original names, and the server's instructions.
     pub(super) fn answer_namespace_tools(&mut self, conn: ConnId, id: RequestId, server: &str) {
-        let Some(listing) = self.listings.get(server) else {
+        let Some(listing) = self.listings.get(&(server.to_string(), ListKind::Tools)) else {
             let error = unavailable(server, "no listing");
             return self.respond_error(Dest::Agent(conn), Some(id), error);
         };
         let tools: Vec<Value> = listing
-            .tools
+            .entries
             .iter()
-            .filter(|t| self.tool_visible(conn, server, &t.original))
+            .filter(|t| self.entry_visible(conn, server, ListKind::Tools, &t.original))
             .map(|t| {
                 let mut def = t.def.clone();
                 def["name"] = json!(t.wire);

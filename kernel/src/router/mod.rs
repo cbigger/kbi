@@ -12,6 +12,8 @@ mod errors;
 mod instructions;
 mod listings;
 mod requests;
+mod resources;
+mod rewrite;
 mod session;
 mod table;
 pub mod types;
@@ -19,7 +21,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -31,10 +33,10 @@ use crate::config::KernelConfig;
 use crate::jsonrpc::types::{Message, Notification, Request, RequestId, Response, RpcError};
 
 use agent::AgentConn;
-use listings::{Fetch, Pending};
+use listings::{Fetch, ListKey, Pending};
 use requests::InFlight;
 use session::Session;
-use table::{RoutingTable, ServerListing};
+use table::{Listing, RoutingTable};
 pub use types::*;
 
 /// The MCP revision the kernel supports, on both sides (ADR-0018 d14, d15).
@@ -46,6 +48,8 @@ pub struct RouterSettings {
     pub connect_timeout: Duration,
     /// Separator and wire-name budget (ADR-0013 d8).
     pub wire: WireFormat,
+    /// Scheme of the kernel's resource URIs (ADR-0013 d14).
+    pub resource_scheme: String,
 }
 
 impl From<&KernelConfig> for RouterSettings {
@@ -53,6 +57,7 @@ impl From<&KernelConfig> for RouterSettings {
         RouterSettings {
             connect_timeout: Duration::from_secs(c.connection.connect_timeout_secs),
             wire: c.routing.wire.clone(),
+            resource_scheme: c.routing.resource_scheme.clone(),
         }
     }
 }
@@ -74,15 +79,19 @@ pub struct Router {
     /// Placement and hide lists (tiers.yaml).
     tiers: TierConfig,
     table: RoutingTable,
-    /// Complete tool listings, by server.
-    listings: BTreeMap<String, ServerListing>,
-    /// Listings being fetched, by server.
-    fetches: BTreeMap<String, Fetch>,
+    /// Complete listings, by (server, kind).
+    listings: BTreeMap<ListKey, Listing>,
+    /// Listings being fetched, by (server, kind).
+    fetches: BTreeMap<ListKey, Fetch>,
     /// Agent requests waiting for listings, in arrival order.
     pending: Vec<Pending>,
     /// Each server's own `instructions`, capped, with whether they were cut
     /// (ADR-0019 d8, d9).
     server_instructions: BTreeMap<String, (String, bool)>,
+    /// Resource subscriptions: (session, original URI) → the connections
+    /// that subscribed. The server sees one subscription per session
+    /// (ADR-0007 d19).
+    subscriptions: BTreeMap<(SessionId, String), BTreeSet<ConnId>>,
     /// Every forwarded request, by kernel ID.
     in_flight: HashMap<RequestId, InFlight>,
     /// (agent connection, the agent's request ID) → kernel ID.
@@ -108,6 +117,7 @@ impl Router {
             fetches: BTreeMap::new(),
             pending: Vec::new(),
             server_instructions: BTreeMap::new(),
+            subscriptions: BTreeMap::new(),
             in_flight: HashMap::new(),
             agent_requests: HashMap::new(),
             progress: HashMap::new(),
@@ -136,7 +146,7 @@ impl Router {
             Input::SessionClosed { session, reason } => self.session_closed(session, reason),
             Input::TimerFired { timer } => self.timer_fired(timer),
             Input::CatalogUpdated { catalog } => self.catalog_updated(catalog),
-            Input::TiersUpdated { tiers } => self.tiers = tiers,
+            Input::TiersUpdated { tiers } => self.tiers_updated(tiers),
         }
         std::mem::take(&mut self.out)
     }

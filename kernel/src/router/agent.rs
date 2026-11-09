@@ -96,7 +96,12 @@ impl AgentConn {
 /// The capabilities the kernel advertises to agents. Only what is
 /// implemented (ADR-0018 d1); grows as Phase 1 adds handlers.
 pub fn advertised_capabilities() -> Value {
-    json!({ "tools": {} })
+    json!({
+        "tools": { "listChanged": true },
+        "prompts": { "listChanged": true },
+        "resources": { "subscribe": true, "listChanged": true },
+        "completions": {},
+    })
 }
 
 fn initialize_result(instructions: String) -> Value {
@@ -250,8 +255,10 @@ impl Router {
     }
 
     pub(super) fn agent_closed(&mut self, conn: ConnId, reason: CloseReason) {
-        if let Some(agent) = self.agents.remove(&conn) {
+        if self.agents.contains_key(&conn) {
             self.cancel_agent_requests(conn);
+            self.release_subscriptions(conn);
+            let agent = self.agents.remove(&conn).expect("checked above");
             self.audit(
                 AuditEvent::AgentClosed,
                 json!({ "conn": conn.to_string(), "uid": agent.peer.uid, "reason": format!("{reason:?}") }),

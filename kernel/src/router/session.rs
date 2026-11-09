@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use super::instructions::cap_server_instructions;
+use super::table::ListKind;
 use super::{
     AuditEvent, CloseReason, ConnId, Dest, Output, Router, SessionId, SessionOwner, SessionTarget,
     TimerId, PROTOCOL_VERSION,
@@ -37,8 +38,11 @@ pub(super) enum Origin {
         original_id: RequestId,
         server: String,
     },
-    /// A page of a server's tool listing, fetched by the kernel.
-    Listing { server: String },
+    /// A page of a server's listing, fetched by the kernel.
+    Listing { server: String, kind: ListKind },
+    /// Sent by the kernel for its own bookkeeping, such as releasing a
+    /// subscription; the response is ignored.
+    Internal,
 }
 
 impl Origin {
@@ -49,7 +53,7 @@ impl Origin {
             | Origin::Skill {
                 conn, original_id, ..
             } => Some((*conn, original_id)),
-            Origin::Listing { .. } => None,
+            Origin::Listing { .. } | Origin::Internal => None,
         }
     }
 }
@@ -215,9 +219,7 @@ impl Router {
             AuditEvent::SessionReady,
             json!({ "session": session.to_string(), "server": server, "revision": PROTOCOL_VERSION }),
         );
-        for request in queued {
-            self.send(Dest::Session(session), Message::Request(request));
-        }
+        self.flush_queue(session, queued);
     }
 
     /// Requests from a server to the kernel. Only `ping` is answered before
@@ -280,6 +282,8 @@ impl Router {
             AuditEvent::SessionFailed,
             json!({ "session": session.to_string(), "server": server, "reason": reason, "queued": s.queued.len() }),
         );
+        // Subscriptions end with the session (ADR-0007 d19).
+        self.subscriptions.retain(|(sid, _), _| *sid != session);
         self.fail_session_requests(session, &server, reason);
         if close {
             self.out.push(Output::CloseSession { session });
