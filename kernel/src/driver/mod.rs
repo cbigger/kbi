@@ -1,0 +1,446 @@
+//! The driver: all of the kernel's I/O, around the I/O-free router
+//! (ADR-0017 d1 to d5).
+//!
+//! One task runs the router. It takes one event at a time from a single
+//! inbox, hands the router an [`Input`], and carries out the [`Output`]s:
+//!
+//! - every connection has a reader task, which frames and parses input into
+//!   the inbox, and a writer task, which drains a bounded queue;
+//! - a full writer queue closes that connection only;
+//! - session sockets are connected, NSS lookups run and timers wait in
+//!   spawned tasks, which report back through the inbox;
+//! - audit records go, in decision order, to a dedicated queue drained to the
+//!   journal. That queue is the one place the router task waits.
+
+pub mod framing;
+pub mod startup;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use kbi_names::derived;
+use kbi_tiers::TierConfig;
+use tokio::io::BufReader;
+use tokio::net::unix::OwnedReadHalf;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::config::KernelConfig;
+use crate::jsonrpc::parser::ParseError;
+use crate::jsonrpc::types::Message;
+use crate::permissions::{self, peercred};
+use crate::router::{
+    AuditRecord, Catalog, CloseReason, ConnId, Dest, Input, Output, PeerInfo, Router,
+    RouterSettings, SessionId, SessionTarget,
+};
+use framing::{decode, read_frame, write_loop, Frame};
+
+/// Events waiting for the router task.
+const INBOX: usize = 1024;
+/// Audit records waiting for the journal.
+const AUDIT_QUEUE: usize = 4096;
+
+/// Everything the driver needs.
+#[derive(Debug, Clone)]
+pub struct DriverConfig {
+    pub settings: RouterSettings,
+    /// Root of the socket layout: `/run/kbi` on an installed system. Tests
+    /// point it at a temporary directory.
+    pub run_dir: PathBuf,
+    pub max_message_bytes: usize,
+    pub writer_queue: usize,
+    /// The kernel's own UID, which has full access (ADR-0018 d16).
+    pub kernel_uid: u32,
+    pub catalog: Catalog,
+    pub tiers: TierConfig,
+}
+
+impl DriverConfig {
+    /// The configuration of an installed kernel.
+    pub fn installed(config: &KernelConfig) -> Self {
+        DriverConfig {
+            settings: RouterSettings::from(config),
+            run_dir: PathBuf::from(derived::RUN_DIR),
+            max_message_bytes: config.limits.max_message_bytes as usize,
+            writer_queue: config.limits.writer_queue_messages as usize,
+            // SAFETY: getuid cannot fail.
+            kernel_uid: unsafe { libc::getuid() },
+            catalog: startup::shipped_catalog(),
+            tiers: startup::load_tiers(&config.paths.tiers),
+        }
+    }
+}
+
+/// The socket a session target connects to (ADR-0011 d1), under `run_dir`.
+pub fn socket_path(run_dir: &Path, target: &SessionTarget) -> PathBuf {
+    let fixed = match target {
+        SessionTarget::System { server } => derived::system_server_socket(server),
+        SessionTarget::Installed { server } => derived::installed_server_socket(server),
+        SessionTarget::PerAgent { server, user } if server == "core-fs" => {
+            derived::core_fs_socket(user)
+        }
+        SessionTarget::PerAgent { server, user } => derived::per_agent_server_socket(server, user),
+    };
+    let relative = fixed
+        .strip_prefix(derived::RUN_DIR)
+        .expect("derived socket paths are under the run directory");
+    run_dir.join(relative)
+}
+
+/// Which side a connection is on.
+#[derive(Debug, Clone, Copy)]
+enum Peer {
+    Agent(ConnId),
+    Session(SessionId),
+}
+
+impl Peer {
+    fn input(self, parsed: Result<Message, ParseError>) -> Input {
+        match (self, parsed) {
+            (Peer::Agent(conn), Ok(message)) => Input::AgentMessage { conn, message },
+            (Peer::Agent(conn), Err(error)) => Input::AgentMalformed { conn, error },
+            (Peer::Session(session), Ok(message)) => Input::SessionMessage { session, message },
+            (Peer::Session(session), Err(error)) => Input::SessionMalformed { session, error },
+        }
+    }
+
+    fn closed(self, reason: CloseReason) -> Input {
+        match self {
+            Peer::Agent(conn) => Input::AgentClosed { conn, reason },
+            Peer::Session(session) => Input::SessionClosed { session, reason },
+        }
+    }
+}
+
+enum Event {
+    Input(Input),
+    /// A session's socket connected.
+    SessionStream {
+        session: SessionId,
+        stream: UnixStream,
+    },
+}
+
+/// A live connection: its writer queue and its reader task.
+struct Conn {
+    tx: mpsc::Sender<Message>,
+    reader: JoinHandle<()>,
+}
+
+impl Conn {
+    /// Stop reading. Queued messages are still written, then the socket
+    /// closes.
+    fn close(self) {
+        self.reader.abort();
+    }
+}
+
+struct Driver {
+    run_dir: PathBuf,
+    max_message_bytes: usize,
+    writer_queue: usize,
+    kernel_uid: u32,
+    events: mpsc::Sender<Event>,
+    audit: mpsc::Sender<AuditRecord>,
+    agents: HashMap<ConnId, Conn>,
+    sessions: HashMap<SessionId, Conn>,
+    /// Sessions being connected; a connection that completes after the
+    /// router gave up on it is dropped.
+    opening: HashSet<SessionId>,
+    next_conn: u64,
+}
+
+/// Run the kernel on `listener` (kernel.sock) until `shutdown` completes.
+pub async fn run(
+    listener: UnixListener,
+    config: DriverConfig,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    let (events_tx, mut events) = mpsc::channel(INBOX);
+    let (audit_tx, audit_rx) = mpsc::channel(AUDIT_QUEUE);
+    let audit_task = tokio::spawn(audit_loop(audit_rx));
+    let mut router = Router::new(config.settings);
+    let mut driver = Driver {
+        run_dir: config.run_dir,
+        max_message_bytes: config.max_message_bytes,
+        writer_queue: config.writer_queue.max(1),
+        kernel_uid: config.kernel_uid,
+        events: events_tx,
+        audit: audit_tx,
+        agents: HashMap::new(),
+        sessions: HashMap::new(),
+        opening: HashSet::new(),
+        next_conn: 1,
+    };
+    driver
+        .process(
+            &mut router,
+            Input::CatalogUpdated {
+                catalog: config.catalog,
+            },
+        )
+        .await;
+    driver
+        .process(
+            &mut router,
+            Input::TiersUpdated {
+                tiers: config.tiers,
+            },
+        )
+        .await;
+
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => driver.accept(&mut router, stream).await,
+                Err(e) => warn!(error = %e, "accept failed"),
+            },
+            Some(event) = events.recv() => driver.event(&mut router, event).await,
+        }
+    }
+    info!("kernel shutting down");
+    let agents = driver.agents.drain().map(|(_, c)| c);
+    for conn in agents.chain(driver.sessions.drain().map(|(_, c)| c)) {
+        conn.close();
+    }
+    drop(driver);
+    let _ = audit_task.await;
+    Ok(())
+}
+
+async fn audit_loop(mut rx: mpsc::Receiver<AuditRecord>) {
+    while let Some(record) = rx.recv().await {
+        info!(target: "kbi::audit", event = record.event.as_str(), detail = %record.detail, "audit");
+    }
+}
+
+/// Read frames from a connection into the inbox until it closes.
+async fn read_loop(half: OwnedReadHalf, max: usize, peer: Peer, events: mpsc::Sender<Event>) {
+    let mut reader = BufReader::new(half);
+    let mut buf = Vec::new();
+    loop {
+        let frame = read_frame(&mut reader, max, &mut buf).await;
+        let input = match frame {
+            Ok(Frame::Eof) | Err(_) => {
+                let _ = events
+                    .send(Event::Input(peer.closed(CloseReason::Eof)))
+                    .await;
+                return;
+            }
+            Ok(frame) => match decode(frame, max) {
+                Some(parsed) => peer.input(parsed),
+                None => continue,
+            },
+        };
+        if events.send(Event::Input(input)).await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Driver {
+    fn spawn_conn(&self, peer: Peer, stream: UnixStream) -> Conn {
+        let (read_half, write_half) = stream.into_split();
+        let (tx, rx) = mpsc::channel(self.writer_queue);
+        tokio::spawn(write_loop(write_half, rx));
+        let reader = tokio::spawn(read_loop(
+            read_half,
+            self.max_message_bytes,
+            peer,
+            self.events.clone(),
+        ));
+        Conn { tx, reader }
+    }
+
+    async fn accept(&mut self, router: &mut Router, stream: UnixStream) {
+        let peer = match peercred::extract(&stream) {
+            Ok(c) => PeerInfo {
+                uid: c.uid,
+                gid: c.gid,
+                pid: c.pid,
+            },
+            Err(e) => {
+                warn!(error = %e, "refusing a connection without peer credentials");
+                return;
+            }
+        };
+        let conn = ConnId(self.next_conn);
+        self.next_conn += 1;
+        let c = self.spawn_conn(Peer::Agent(conn), stream);
+        self.agents.insert(conn, c);
+        self.process(router, Input::AgentConnected { conn, peer })
+            .await;
+    }
+
+    async fn event(&mut self, router: &mut Router, event: Event) {
+        match event {
+            Event::Input(input) => self.process(router, input).await,
+            Event::SessionStream { session, stream } => {
+                if !self.opening.remove(&session) {
+                    debug!(%session, "dropping a connection the router no longer wants");
+                    return;
+                }
+                let c = self.spawn_conn(Peer::Session(session), stream);
+                self.sessions.insert(session, c);
+                self.process(router, Input::SessionConnected { session })
+                    .await;
+            }
+        }
+    }
+
+    /// Hand `input` to the router and carry out its outputs. Closures the
+    /// outputs cause are fed back before anything else.
+    async fn process(&mut self, router: &mut Router, input: Input) {
+        let mut queue = VecDeque::from([input]);
+        while let Some(input) = queue.pop_front() {
+            match &input {
+                Input::AgentClosed { conn, .. } => {
+                    self.agents.remove(conn);
+                }
+                Input::SessionClosed { session, .. } => {
+                    self.sessions.remove(session);
+                }
+                Input::SessionConnectFailed { session, .. } => {
+                    self.opening.remove(session);
+                }
+                _ => {}
+            }
+            for output in router.handle(input) {
+                self.execute(output, &mut queue).await;
+            }
+        }
+    }
+
+    async fn execute(&mut self, output: Output, queue: &mut VecDeque<Input>) {
+        match output {
+            Output::Send { dest, message } => self.send(dest, message, queue),
+            Output::ResolvePermissions { conn, uid } => {
+                let events = self.events.clone();
+                let kernel_uid = self.kernel_uid;
+                tokio::spawn(async move {
+                    let resolved =
+                        tokio::task::spawn_blocking(move || permissions::resolve(uid, kernel_uid))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("lookup task failed: {e}")));
+                    let input = match resolved {
+                        Ok(permissions) => Input::PermissionsResolved { conn, permissions },
+                        Err(reason) => Input::PermissionsFailed { conn, reason },
+                    };
+                    let _ = events.send(Event::Input(input)).await;
+                });
+            }
+            Output::OpenSession { session, target } => {
+                self.opening.insert(session);
+                let path = socket_path(&self.run_dir, &target);
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    let event = match UnixStream::connect(&path).await {
+                        Ok(stream) => Event::SessionStream { session, stream },
+                        Err(e) => Event::Input(Input::SessionConnectFailed {
+                            session,
+                            reason: format!("{}: {e}", path.display()),
+                        }),
+                    };
+                    let _ = events.send(event).await;
+                });
+            }
+            Output::CloseSession { session } => {
+                self.opening.remove(&session);
+                if let Some(c) = self.sessions.remove(&session) {
+                    c.close();
+                }
+            }
+            Output::CloseAgent { conn } => {
+                if let Some(c) = self.agents.remove(&conn) {
+                    c.close();
+                }
+            }
+            Output::StartTimer { timer, after } => {
+                let events = self.events.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    let _ = events.send(Event::Input(Input::TimerFired { timer })).await;
+                });
+            }
+            Output::Audit(record) => {
+                // The one wait: losing audit records is worse than a pause.
+                let _ = self.audit.send(record).await;
+            }
+        }
+    }
+
+    /// Queue a message without waiting. A full queue closes that connection
+    /// only, and the router is told (ADR-0017 d3).
+    fn send(&mut self, dest: Dest, message: Message, queue: &mut VecDeque<Input>) {
+        let full = match dest {
+            Dest::Agent(conn) => try_queue(self.agents.get(&conn), message),
+            Dest::Session(session) => try_queue(self.sessions.get(&session), message),
+        };
+        if !full {
+            return;
+        }
+        let (removed, peer) = match dest {
+            Dest::Agent(conn) => (self.agents.remove(&conn), Peer::Agent(conn)),
+            Dest::Session(session) => (self.sessions.remove(&session), Peer::Session(session)),
+        };
+        if let Some(c) = removed {
+            warn!(?peer, "writer queue full; closing the connection");
+            c.close();
+            queue.push_back(peer.closed(CloseReason::QueueFull));
+        }
+    }
+}
+
+/// Queue `message`; returns whether the queue was full. A connection that is
+/// already closing is ignored: its reader reports the close.
+fn try_queue(conn: Option<&Conn>, message: Message) -> bool {
+    let Some(conn) = conn else {
+        return false;
+    };
+    matches!(conn.tx.try_send(message), Err(TrySendError::Full(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_paths_follow_the_layout_under_the_run_dir() {
+        let root = Path::new("/tmp/t");
+        let p = |t| socket_path(root, &t);
+        assert_eq!(
+            p(SessionTarget::System {
+                server: "policy".into()
+            }),
+            root.join("system/policy.sock")
+        );
+        assert_eq!(
+            p(SessionTarget::Installed {
+                server: "postgres".into()
+            }),
+            root.join("servers/postgres.sock")
+        );
+        assert_eq!(
+            p(SessionTarget::PerAgent {
+                server: "core-fs".into(),
+                user: "alice".into()
+            }),
+            root.join("agents/alice/core-fs.sock")
+        );
+        assert_eq!(
+            socket_path(
+                Path::new(derived::RUN_DIR),
+                &SessionTarget::Installed {
+                    server: "postgres".into()
+                }
+            ),
+            derived::installed_server_socket("postgres")
+        );
+    }
+}

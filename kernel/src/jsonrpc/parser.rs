@@ -11,6 +11,9 @@ pub enum ParseErrorKind {
     #[error("input is not valid UTF-8")]
     NotUtf8,
 
+    #[error("message exceeds the {0}-byte limit")]
+    TooLarge(usize),
+
     #[error("batch requests are not supported")]
     Batch,
 
@@ -56,6 +59,12 @@ impl ParseError {
     /// For input that is not valid UTF-8, detected by the framing layer.
     pub fn not_utf8() -> Self {
         Self::new(ParseErrorKind::NotUtf8, None)
+    }
+
+    /// For a message over the size limit, detected by the framing layer and
+    /// drained to the next newline (ADR-0017 d2).
+    pub fn too_large(max: usize) -> Self {
+        Self::new(ParseErrorKind::TooLarge(max), None)
     }
 
     /// The JSON-RPC error for this failure: -32700 when the input is not JSON

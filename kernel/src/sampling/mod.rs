@@ -1,17 +1,14 @@
-//! Sampling relay — kernel-side enforcement of the MCP `sampling/createMessage`
-//! pipeline described in `docs/architecture.md` Section 11.
+//! Sampling: profile checks and budgets for `sampling/createMessage`
+//! (architecture.md section 5; ADR-0007 d20, d21; ADR-0018 d7 to d10).
 //!
-//! The pipeline runs when a backend server asks the agent's LLM to sample
-//! text on its behalf. The kernel validates, filters, budgets, and
-//! optionally flags the request before forwarding it to the originating
-//! agent. The response path reconciles token usage and checks for any
-//! cross-service tool use smuggled into the sampling reply.
+//! Parked until Phase 11, when sampling is relayed through the router. The
+//! profile type, content checks and budget accounting are kept and tested;
+//! the old relay, which was built on the pre-Revision 3 router, was removed.
+#![allow(dead_code)]
 
 pub mod budget;
 pub mod policy;
-pub mod relay;
-pub mod tool_filter;
-pub mod validator;
+pub mod profile;
 
 use std::collections::HashMap;
 

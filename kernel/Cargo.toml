@@ -26,6 +26,7 @@ tracing-journald = { workspace = true }
 libc = { workspace = true }
 kbi-names = { workspace = true }
 kbi-tiers = { workspace = true }
+kbi-server = { workspace = true }
 futures-lite = { workspace = true }
 serde_yaml = { workspace = true }
 

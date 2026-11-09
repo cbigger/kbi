@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+//! Peer credentials and NSS lookups. The lookups may block on directory
+//! services, so the driver runs them off the router (ADR-0017 d4).
+
 use std::mem::MaybeUninit;
 use std::os::unix::io::AsRawFd;
 
 use anyhow::{bail, Result};
-use tracing::warn;
 
 /// Credentials extracted from the peer side of a Unix socket via SO_PEERCRED.
 #[derive(Debug, Clone)]
@@ -48,12 +49,15 @@ pub fn extract(stream: &tokio::net::UnixStream) -> Result<PeerCredentials> {
     })
 }
 
-/// Resolve a uid to a Unix username. Returns `None` if the uid has no passwd entry.
-pub fn resolve_username(uid: u32) -> Option<String> {
+/// The username and primary group of `uid`, or `None` if it has no passwd
+/// entry.
+pub fn lookup_user(uid: u32) -> Option<(String, u32)> {
     let mut buf = vec![0u8; 4096];
     let mut result: *mut libc::passwd = std::ptr::null_mut();
     let mut pwd: MaybeUninit<libc::passwd> = MaybeUninit::uninit();
 
+    // SAFETY: the buffers outlive the call, and the result is read only when
+    // getpwuid_r reports success.
     let rc = unsafe {
         libc::getpwuid_r(
             uid,
@@ -70,38 +74,14 @@ pub fn resolve_username(uid: u32) -> Option<String> {
 
     let pwd = unsafe { pwd.assume_init() };
     let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) };
-    name.to_str().ok().map(|s| s.to_owned())
+    name.to_str().ok().map(|s| (s.to_owned(), pwd.pw_gid))
 }
 
-/// Resolve which MCP servers a Unix user is permitted to access by reading
-/// their group memberships.
-///
-/// Looks for groups matching the pattern `kbi-server-<name>` and returns the
-/// set of `<name>` values that are also present in `known_servers`.
-pub fn resolve_permitted_servers(
-    username: &str,
-    gid: u32,
-    known_servers: &[&str],
-) -> HashSet<String> {
-    let group_ids = match get_group_list(username, gid) {
-        Some(ids) => ids,
-        None => {
-            warn!(username = %username, "failed to resolve group list");
-            return HashSet::new();
-        }
-    };
-
-    let mut permitted = HashSet::new();
-    for gid in group_ids {
-        if let Some(name) = resolve_group_name(gid) {
-            if let Some(server) = name.strip_prefix("kbi-server-") {
-                if known_servers.contains(&server) {
-                    permitted.insert(server.to_owned());
-                }
-            }
-        }
-    }
-    permitted
+/// The names of every group `username` belongs to, including its primary
+/// group `gid`. `None` if the lookup fails.
+pub fn group_names(username: &str, gid: u32) -> Option<Vec<String>> {
+    let ids = get_group_list(username, gid)?;
+    Some(ids.into_iter().filter_map(resolve_group_name).collect())
 }
 
 /// Get all group IDs for a user via `getgrouplist`.
@@ -187,31 +167,16 @@ mod tests {
     }
 
     #[test]
-    fn resolve_own_username() {
+    fn looks_up_the_current_user_and_groups() {
         let uid = unsafe { libc::getuid() };
-        let name = resolve_username(uid);
-        assert!(name.is_some(), "should resolve current user's username");
+        let (name, gid) = lookup_user(uid).expect("current user has a passwd entry");
+        let groups = group_names(&name, gid).expect("group lookup succeeds");
+        assert!(!groups.is_empty(), "the primary group is included");
     }
 
     #[test]
-    fn resolve_unknown_uid() {
+    fn unknown_uid_has_no_user() {
         // uid 4294967294 is unlikely to exist.
-        assert!(resolve_username(4294967294).is_none());
-    }
-
-    #[test]
-    fn resolve_servers_no_matching_groups() {
-        let uid = unsafe { libc::getuid() };
-        let username = resolve_username(uid).unwrap();
-        let gid = unsafe { libc::getgid() };
-        // No kbi-server-* groups exist on a dev machine.
-        let servers = resolve_permitted_servers(&username, gid, &["postgres", "github"]);
-        // Should return empty (no kbi-server-* groups for the current user).
-        assert!(
-            servers.is_empty()
-                || servers
-                    .iter()
-                    .all(|s| ["postgres", "github"].contains(&s.as_str()))
-        );
+        assert!(lookup_user(4294967294).is_none());
     }
 }

@@ -121,6 +121,7 @@ impl RoutingTable {
         self.map(kind)?.get(wire)
     }
 
+    #[cfg(test)]
     pub fn tool(&self, wire: &str) -> Option<&Route> {
         self.route(ListKind::Tools, wire)
     }
@@ -135,6 +136,7 @@ impl RoutingTable {
         }
     }
 
+    #[cfg(test)]
     pub fn insert_tool(&mut self, wire: String, server: &str, original: &str) {
         self.insert(ListKind::Tools, wire, server, original);
     }

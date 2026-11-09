@@ -59,7 +59,7 @@ Why this shape:
 | `socket/stream.rs`, `connector.rs` | Replaced by the driver's reader and writer tasks. |
 | `sessions/`, `boot/`, `router/dispatch.rs`, `main.rs` | **Replaced** by the router and driver. The global `Arc<Mutex<Kernel>>` disappears. |
 | `notifications/*` | Folded into the router. Progress, cancellation, subscriptions and `list_changed` become session-owned by construction. |
-| `sampling/*` | **Parked for Phase 11.** The profile-checking and budget code is worth keeping, so it stays compiled with a module-scoped `allow(dead_code)` and a note. |
+| `sampling/*` | **Parked for Phase 11.** The profile type, content checks and budgets stay compiled with a module-scoped `allow(dead_code)`. The old relay, validator and tool filter were built on the old router (and split names on a hardcoded separator, ADR-0018 d11), so they were removed. |
 | `systemd/notify.rs`, `journal.rs` | Kept, used by the driver. |
 | `systemd/dbus.rs`, `events.rs` | Parked for Phase 2 (failure reporting). |
 | `config.rs`, `config/kernel.toml` | **Rewritten** to the Revision 3 schema. Unknown keys produce warnings, not errors (ADR-0018 d13). |
@@ -126,4 +126,4 @@ CI stays green at every commit.
 1. **Router style:** the no-I/O state machine with an async driver (recommended)?
 2. **Old code:** rewrite in place, keeping and fixing the JSON-RPC, protocol, peercred and journal modules, parking the sampling and D-Bus code for later phases, and deleting what the router replaces?
 3. **Sampling, elicitation and roots in Phase 1:** refuse and do not advertise until Phase 11 (recommended)?
-4. **Socket paths for development and tests.** ADR-0011 fixes socket paths, and they are not in kernel.toml. Running the kernel unprivileged during development, and in tests, needs another root directory. The proposal: a development-only command-line flag, `kbi-kernel --run-dir <dir>`, and a matching `KBI_RUN_DIR` environment variable for `kbi connect`. Both default to `/run/kbi`, and both are documented as development tools.
+4. **Socket paths for tests.** ADR-0011 fixes socket paths, and they are not in kernel.toml. There is no development or non-systemd running mode: the kernel always takes its sockets from systemd and uses `/run/kbi`. The driver takes its listener and socket root as parameters, so only the test suite runs it on temporary paths. (Revised in step 6; this replaces the earlier `--run-dir` and `KBI_RUN_DIR` proposal.)

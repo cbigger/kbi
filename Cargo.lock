@@ -327,6 +327,7 @@ dependencies = [
  "bytes",
  "futures-lite",
  "kbi-names",
+ "kbi-server",
  "kbi-tiers",
  "libc",
  "sd-notify",

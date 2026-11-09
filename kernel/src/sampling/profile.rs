@@ -1,3 +1,7 @@
+//! Sampling profiles, `/etc/kbi/sampling/<server>.json`, written by
+//! kbi-apply from policy's requests (architecture.md section 5). Loaded by
+//! the kernel and enforced from Phase 11.
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -6,84 +10,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::{info, warn};
 
-use crate::config::KernelConfig;
-use crate::old_router::id_map::IdMap;
-use crate::old_router::table::RoutingTable;
-use crate::sessions::lifecycle::{self, ConnectResult};
-use crate::sessions::ServerSession;
-use crate::socket::stream::{FramedReader, FramedWriter};
-use crate::systemd;
-
-/// Result of the boot sequence — all connected system servers.
-pub struct BootResult {
-    /// Server name → session metadata.
-    pub sessions: HashMap<String, ServerSession>,
-    /// Server name → write half of connection.
-    pub writers: HashMap<String, FramedWriter>,
-    /// (server name, reader) pairs — caller spawns reader tasks.
-    pub readers: Vec<(String, FramedReader)>,
-}
-
-/// System servers connected at boot by the pre-Revision-3 kernel. Replaced by
-/// lazy connection in Phase 1 (ADR-0017 d7).
-const BOOT_SERVERS: &[&str] = &["policy", "registry", "sampling", "agent-gw"];
-
-/// Run the boot sequence: connect to each system server in order.
-///
-/// Corresponds to architecture doc Section 10, steps 5–9.
-/// Each server is mandatory — failure of any server is a fatal boot error.
-pub async fn run_boot_sequence(
-    config: &KernelConfig,
-    routing_table: &mut RoutingTable,
-    id_map: &IdMap,
-) -> Result<BootResult> {
-    let mut sessions = HashMap::new();
-    let mut writers = HashMap::new();
-    let mut readers = Vec::new();
-
-    let _ = config;
-    for server_name in BOOT_SERVERS.iter().map(|s| s.to_string()) {
-        let server_name = &server_name;
-        let socket_path = kbi_names::derived::system_server_socket(server_name)
-            .to_string_lossy()
-            .into_owned();
-        systemd::notify::notify_status(&format!("Booting: connecting to {server_name}..."));
-        info!(server = %server_name, path = %socket_path, "connecting to system server");
-
-        let ConnectResult {
-            session,
-            writer,
-            reader,
-            tools,
-        } = lifecycle::connect_server(&socket_path, server_name, id_map, true)
-            .await
-            .with_context(|| format!("boot failed: {server_name}"))?;
-
-        info!(server = %server_name, session = %session, "system server ready");
-
-        routing_table.register_tools(server_name, tools);
-        sessions.insert(server_name.clone(), session);
-        writers.insert(server_name.clone(), writer);
-        readers.push((server_name.clone(), reader));
-    }
-
-    info!("boot sequence complete, all system servers connected");
-
-    Ok(BootResult {
-        sessions,
-        writers,
-        readers,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Sampling profile loading (arch doc step 10)
-// ---------------------------------------------------------------------------
-
 /// A sampling profile loaded from `/etc/kbi/sampling/<server>.json`.
 ///
-/// Defines sampling constraints for a server's tools. Full enforcement
-/// is Phase 8 — here we just load and store them.
+/// Defines sampling constraints for a server's tools. Enforced from Phase 11
+/// (ADR-0018 d7 to d10).
 #[derive(Debug, Clone, Deserialize)]
 pub struct SamplingProfile {
     pub server: String,
@@ -178,16 +108,6 @@ impl SamplingProfile {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
     }
-
-    /// `content_policy.heuristic_inspection` — defaults to true for ring 2,
-    /// false otherwise.
-    pub fn heuristic_inspection(&self) -> bool {
-        self.extra
-            .get("content_policy")
-            .and_then(|cp| cp.get("heuristic_inspection"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(self.ring == 2)
-    }
 }
 
 /// Load all sampling profiles from a directory.
@@ -259,81 +179,6 @@ fn load_single_profile(path: &Path) -> Result<SamplingProfile> {
     Ok(profile)
 }
 
-// ---------------------------------------------------------------------------
-// Tier config loading (arch doc step 11)
-// ---------------------------------------------------------------------------
-
-/// Tier classification config from `/etc/kbi/tiers.yaml`.
-///
-/// Tier 1 servers have tools listed directly to agents.
-/// Tier 2 is everything else (discovered via meta-tools).
-/// Enforcement is Phase 4 — here we just load and store.
-#[derive(Debug, Clone, Deserialize)]
-pub struct TierConfig {
-    /// Server names in tier 1 (directly visible to agents).
-    #[serde(default)]
-    pub tier1: Vec<String>,
-    /// Tier 2 specifier — typically "all_others".
-    #[serde(default)]
-    pub tier2: Option<String>,
-    /// Per-agent overrides to promote servers to tier 1.
-    #[serde(default)]
-    pub agent_overrides: HashMap<String, AgentTierOverride>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AgentTierOverride {
-    #[serde(default)]
-    pub tier1_additions: Vec<String>,
-}
-
-impl TierConfig {
-    /// Check if a server is tier 1 (optionally for a specific agent).
-    pub fn is_tier1(&self, server: &str, agent: Option<&str>) -> bool {
-        if self.tier1.iter().any(|s| s == server) {
-            return true;
-        }
-        if let Some(agent_name) = agent {
-            if let Some(overrides) = self.agent_overrides.get(agent_name) {
-                return overrides.tier1_additions.iter().any(|s| s == server);
-            }
-        }
-        false
-    }
-}
-
-/// Load tier config from a YAML file. Returns None if the file is
-/// missing or unparseable (with a warning log).
-pub fn load_tier_config(path: &Path) -> Option<TierConfig> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "tier config not found");
-            return None;
-        }
-    };
-
-    if contents.trim().is_empty() {
-        warn!(path = %path.display(), "tier config file is empty");
-        return None;
-    }
-
-    match serde_yaml::from_str::<TierConfig>(&contents) {
-        Ok(config) => {
-            info!(
-                tier1_count = config.tier1.len(),
-                overrides = config.agent_overrides.len(),
-                "tier config loaded"
-            );
-            Some(config)
-        }
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "failed to parse tier config");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,8 +221,7 @@ mod tests {
             "confirmation": {"required": true, "first_only": false},
             "content_policy": {
                 "system_prompt_allowed": true,
-                "max_message_chars": 10000,
-                "heuristic_inspection": false
+                "max_message_chars": 10000
             }
         }"#;
         let profile: SamplingProfile = serde_json::from_str(json).unwrap();
@@ -395,7 +239,6 @@ mod tests {
         assert!(!profile.confirmation_first_only());
         assert_eq!(profile.max_message_chars(), Some(10000));
         assert!(profile.system_prompt_allowed());
-        assert!(!profile.heuristic_inspection()); // explicit false
     }
 
     #[test]
@@ -406,8 +249,6 @@ mod tests {
             "sampling_enabled": false
         }"#;
         let profile: SamplingProfile = serde_json::from_str(json).unwrap();
-        // Ring 2 defaults to heuristic inspection on.
-        assert!(profile.heuristic_inspection());
         // Conservative defaults elsewhere.
         assert!(profile.confirmation_required());
         assert!(!profile.system_prompt_allowed());
@@ -421,33 +262,6 @@ mod tests {
         assert_eq!(profile.server, "test");
         assert!(!profile.sampling_enabled);
         assert_eq!(profile.ring, 0);
-    }
-
-    #[test]
-    fn tier_config_deserialize() {
-        let yaml = r#"
-tier1:
-  - core-fs
-tier2: all_others
-agent_overrides:
-  agent-claude-work:
-    tier1_additions:
-      - postgres
-"#;
-        let config: TierConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(config.tier1, vec!["core-fs"]);
-        assert_eq!(config.tier2, Some("all_others".into()));
-        assert!(config.is_tier1("core-fs", None));
-        assert!(!config.is_tier1("postgres", None));
-        assert!(config.is_tier1("postgres", Some("agent-claude-work")));
-        assert!(!config.is_tier1("postgres", Some("agent-other")));
-    }
-
-    #[test]
-    fn tier_config_empty_yaml() {
-        let config: TierConfig = serde_yaml::from_str("{}").unwrap();
-        assert!(config.tier1.is_empty());
-        assert!(!config.is_tier1("anything", None));
     }
 
     #[test]
@@ -476,20 +290,5 @@ agent_overrides:
         let profiles = load_sampling_profiles(dir.path());
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].server, "test");
-    }
-
-    #[test]
-    fn load_tier_config_missing_file() {
-        assert!(load_tier_config(Path::new("/nonexistent/tiers.yaml")).is_none());
-    }
-
-    #[test]
-    fn load_tier_config_valid_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tiers.yaml");
-        std::fs::write(&path, "tier1:\n  - core-fs\n").unwrap();
-
-        let config = load_tier_config(&path).unwrap();
-        assert_eq!(config.tier1, vec!["core-fs"]);
     }
 }
