@@ -73,24 +73,6 @@ impl SamplingProfile {
         self.tools_with_sampling.contains_key(tool)
     }
 
-    /// `confirmation.required` — defaults to true (safer default) when missing.
-    pub fn confirmation_required(&self) -> bool {
-        self.extra
-            .get("confirmation")
-            .and_then(|c| c.get("required"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
-    }
-
-    /// `confirmation.first_only` — defaults to false when missing.
-    pub fn confirmation_first_only(&self) -> bool {
-        self.extra
-            .get("confirmation")
-            .and_then(|c| c.get("first_only"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    }
-
     /// `content_policy.max_message_chars` — None means no limit.
     pub fn max_message_chars(&self) -> Option<usize> {
         self.extra
@@ -218,7 +200,6 @@ mod tests {
             },
             "tools_without_sampling": [],
             "limits": {"max_tokens_per_call": 2000, "max_rounds_per_invocation": 3},
-            "confirmation": {"required": true, "first_only": false},
             "content_policy": {
                 "system_prompt_allowed": true,
                 "max_message_chars": 10000
@@ -235,8 +216,6 @@ mod tests {
         assert!(profile.tool_allowed_for_sampling("analyze"));
         assert!(!profile.tool_allowed_for_sampling("query"));
 
-        assert!(profile.confirmation_required());
-        assert!(!profile.confirmation_first_only());
         assert_eq!(profile.max_message_chars(), Some(10000));
         assert!(profile.system_prompt_allowed());
     }
@@ -250,7 +229,6 @@ mod tests {
         }"#;
         let profile: SamplingProfile = serde_json::from_str(json).unwrap();
         // Conservative defaults elsewhere.
-        assert!(profile.confirmation_required());
         assert!(!profile.system_prompt_allowed());
         assert_eq!(profile.max_message_chars(), None);
     }

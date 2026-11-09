@@ -100,7 +100,6 @@ mod tests {
             },
             "tools_without_sampling": ["query"],
             "limits": {"max_tokens_per_call": 2000, "max_rounds_per_invocation": 3},
-            "confirmation": {"required": true, "first_only": false},
             "content_policy": {
                 "system_prompt_allowed": true,
                 "max_message_chars": 100
