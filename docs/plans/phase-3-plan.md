@@ -65,3 +65,19 @@ The router compares the account's new permissions with the old ones:
 4. `scripts/live/common.py` and `phase3.py`, with the README.
 
 CI stays green at every commit. Commits 1 to 3 are router and driver tests; commit 4 adds the live checks.
+
+## Decisions made during implementation
+
+Choices not specified above, recorded as each section is done. Those that shape later phases also go into register section 26 at the end of the phase.
+
+### Section 1: periodic re-resolution
+
+1. **When the timer starts.** The refresh timer starts when the first agent's permissions are resolved, not when the kernel starts. It is re-armed each time it fires while any resolved agent remains, and stops when none do. There is one timer for all accounts, so an account is refreshed between 0 and `policy_cache_ttl_secs` after a change, plus the lookup time.
+2. **Connections on their first lookup are left alone.** A connection still waiting for its first lookup is neither refreshed nor updated by an account refresh; its own lookup sets its permissions.
+3. **One lookup per account at a time.** An account whose refresh lookup is still running is not asked again on the next tick.
+4. **Results apply to the whole account.** A refresh result replaces the whole permission set (username, servers, exec, full access) on every resolved connection of the account. That includes connections that arrived after the lookup was requested.
+5. **Names.**
+   - the `RefreshPermissions { uid }` output, the `PermissionsRefreshed { uid, result }` input and the `PermissionRefresh` timer;
+   - the interval is `RouterSettings::permission_refresh`, from `[permissions] policy_cache_ttl_secs`.
+6. **The driver** reuses the connect-time lookup, `permissions::resolve`, on a blocking thread. A lookup task that panics is reported as a failed lookup.
+7. **Open for Section 3:** lookups have no timeout. A lookup that never returns, for example on a hung NSS backend, leaves that account unrefreshed for good, because of decision 3. The same applies at connect: the connection stays waiting until its held-message limit closes it. Proposal: the driver gives every lookup, at connect and on refresh, a timeout of 10 seconds, after which it reports a failed lookup.
