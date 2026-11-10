@@ -22,5 +22,6 @@ libc = { workspace = true }
 [dev-dependencies]
 kbi-kernel = { path = "../kernel" }
 kbi-server = { workspace = true }
+kbi-core-fs = { path = "../servers/core-fs" }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

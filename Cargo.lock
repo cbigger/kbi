@@ -323,6 +323,7 @@ dependencies = [
 name = "kbi-cli"
 version = "0.1.0"
 dependencies = [
+ "kbi-core-fs",
  "kbi-kernel",
  "kbi-names",
  "kbi-server",
@@ -330,6 +331,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "kbi-core-fs"
+version = "0.1.0"
+dependencies = [
+ "kbi-server",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

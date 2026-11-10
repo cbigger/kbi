@@ -214,3 +214,109 @@ async fn a_client_reaches_a_server_through_kbi_connect_and_the_kernel() {
     let _ = stop.send(());
     kernel.await.unwrap().unwrap();
 }
+
+/// The real core-fs, behind the real kernel, through the bridge.
+#[tokio::test]
+async fn the_real_core_fs_through_kbi_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let uid = unsafe { libc::getuid() };
+    let (user, _) = peercred::lookup_user(uid).unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("hello.txt"), "hi from core-fs").unwrap();
+
+    let agent_dir = dir.path().join("agents").join(&user);
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let core_fs = UnixListener::bind(agent_dir.join("core-fs.sock")).unwrap();
+    let opts = ServeOptions {
+        exit_when_idle: false,
+        ..ServeOptions::default()
+    };
+    tokio::spawn(kbi_server::serve(
+        core_fs,
+        Arc::new(kbi_core_fs::CoreFs::new(&home)),
+        opts,
+    ));
+
+    let kernel_sock = dir.path().join("kernel.sock");
+    let config = DriverConfig {
+        settings: RouterSettings::default(),
+        run_dir: dir.path().to_path_buf(),
+        max_message_bytes: 1 << 20,
+        writer_queue: 64,
+        kernel_uid: uid,
+        listing_cache: dir.path().join("listings"),
+        unit_diagnosis: false,
+        catalog: startup::shipped_catalog(),
+        tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let kernel = tokio::spawn(driver::run(
+        UnixListener::bind(&kernel_sock).unwrap(),
+        config,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+
+    let (to_bridge, bridge_in) = duplex(1 << 16);
+    let (bridge_out, from_bridge) = duplex(1 << 16);
+    let bridge = tokio::spawn(relay(
+        UnixStream::connect(&kernel_sock).await.unwrap(),
+        bridge_in,
+        bridge_out,
+    ));
+    let mut client = Client {
+        to_bridge,
+        from_bridge: BufReader::new(from_bridge).lines(),
+        next: 0,
+    };
+    client
+        .call(
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "capabilities": {}}),
+        )
+        .await;
+    client.notify("notifications/initialized").await;
+
+    let list = client.call("tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    // Tier 1 is core-fs's read tools that exist; the gated ones arrive in Phase 5.
+    assert_eq!(
+        names,
+        [
+            "core-fs__read_file",
+            "core-fs__list_directory",
+            "list_namespace_tools",
+            "read_skill"
+        ]
+    );
+
+    let read = client
+        .call(
+            "tools/call",
+            json!({"name": "core-fs__read_file", "arguments": {"path": "hello.txt"}}),
+        )
+        .await;
+    assert_eq!(read["result"]["content"][0]["text"], "hi from core-fs");
+
+    let skill = client
+        .call(
+            "tools/call",
+            json!({"name": "read_skill", "arguments": {"namespace": "core-fs"}}),
+        )
+        .await;
+    let guide = skill["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(guide.starts_with("# core-fs"));
+    assert!(guide.contains("Instructions from the core-fs server"));
+
+    drop(client);
+    bridge.await.unwrap().unwrap();
+    let _ = stop.send(());
+    kernel.await.unwrap().unwrap();
+}

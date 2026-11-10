@@ -1,0 +1,25 @@
+[package]
+name = "kbi-core-fs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Core-fs: an agent's own files, served as its own account (ADR-0003, ADR-0014)"
+
+[lib]
+name = "kbi_core_fs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kbi-core-fs"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+kbi-server = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
