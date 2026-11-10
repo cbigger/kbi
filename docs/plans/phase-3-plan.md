@@ -121,3 +121,17 @@ Choices not specified above, recorded as each section is done. Those that shape 
    - The driver's `LOOKUP_TIMEOUT` is 10 seconds, a compiled-in constant rather than a kernel.toml key, like the listing caps in register 26, item 8.
    - It applies to the lookup at connect and to every refresh. The message is "account lookup timed out after 10s".
    - A timed-out lookup keeps its blocking thread until NSS returns, and its result is discarded. Under a hung backend, each refresh cycle can add one such thread per account. Tokio's blocking pool is bounded, so the worst case is lookups queueing, not unbounded growth.
+
+### Section 4: live-host checks
+
+1. **Shared helpers.** `scripts/live/common.py` holds setup, the MCP client, journal reading and the PASS/FAIL runner. Each phase script installs what it needs itself, so the scripts run in any order and can be re-run in the same VM. `phase2.py` was rewritten onto it with the same eleven checks.
+2. **Client bug fixed.** The client now reads the bridge's output unbuffered, with its own line buffer. The Phase 2 client read through Python's buffered pipe while waiting on the raw descriptor, so messages arriving together could sit unseen in the buffer. Phase 2's replies arrived one at a time, so it never bit; Phase 3's three `list_changed` notifications arrive together. The fixed logic was tested here against a stand-in process.
+3. **Test setup.**
+   - `groupadd -f kbi-server-registry` stands in for the group kbi-apply creates when a server is installed;
+   - the registry namespace comes from the catalog, so the registry server need not run;
+   - on a re-run, the main agent is first removed from the server group and from `kbi-exec`.
+4. **Timing.** `policy_cache_ttl_secs = 3`, and each check waits up to the TTL plus 10 seconds.
+5. **Removal** uses `userdel -f` on a second agent, `kbi-live-agent2`, so the main agent survives re-runs. Its home is not removed, and the next run recreates the account.
+6. **Exec** is checked by `list_changed` only, until core-fs's gated tools arrive in Phase 5.
+7. **The audit check** wants at least four `permissions-changed` records (server grant and revoke, exec grant and revoke) and exactly one `agent-removed` since the run started.
+8. **Caveat, in the README:** the checks assume NSS reads `/etc/passwd` and `/etc/group` directly. A caching service such as nscd or sssd could delay changes past the waits.

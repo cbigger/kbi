@@ -2,6 +2,8 @@
 
 Scripts that check a phase's milestone on a real host with systemd. They run as root in a **disposable VM**, change the system, and do not undo their changes. This is verification, not use of the platform (ADR-0025 d2).
 
+Shared setup and helpers are in `common.py`. Each script installs what it needs itself, so the scripts run in any order, and re-running one in the same VM is fine.
+
 ## Phase 2: `phase2.py`
 
 The kernel, `kbi connect` and core-fs under their real units: socket activation, idle release, the listing cache, failure reporting and `kbi server reset`.
@@ -52,3 +54,43 @@ On a failure, the script prints where to look: `journalctl -u kbi-kernel.service
 | Date | Host | systemd | Result |
 |---|---|---|---|
 | 2026-11-10 | Debian 13 (trixie), fresh disposable Qubes VM, clean release build | not captured | 11 passed, 0 failed (reported; the output was not kept) |
+
+## Phase 3: `phase3.py`
+
+Permission changes made with ordinary Linux tools while agents are connected.
+
+### Running it
+
+```sh
+cargo build --release -p kbi-kernel -p kbi-cli -p kbi-core-fs
+sudo KBI_LIVE_DISPOSABLE=1 python3 scripts/live/phase3.py
+```
+
+### What it sets up
+
+The same setup as Phase 2, with the following additions:
+- `policy_cache_ttl_secs = 3`, so changes are picked up within seconds;
+- a second agent, `kbi-live-agent2`;
+- the group `kbi-server-registry`, which kbi-apply will create when a server is installed (Phase 4).
+
+The registry server itself does not run. Its namespace comes from the kernel's catalog of shipped servers.
+
+The checks assume account lookups read `/etc/passwd` and `/etc/group` directly, as on a stock install. A caching service such as nscd or sssd can delay the changes past the checks' waits.
+
+### Checks
+
+| Check | What passes |
+|---|---|
+| `server-granted` | After `gpasswd -a kbi-live-agent kbi-server-registry`, the connected client receives `tools/list_changed`, and `list_namespace_tools` shows `registry`. |
+| `server-revoked` | After `gpasswd -d`, the client receives `tools/list_changed`, and `registry` is gone. |
+| `exec-granted-and-revoked` | Adding and removing `kbi-exec` each send `tools/list_changed`. Core-fs's gated tools arrive in Phase 5, which extends this check. |
+| `removed-account-disconnected` | After `userdel -f kbi-live-agent2` while it is connected, the kernel ends its `kbi connect` within a few seconds. |
+| `audit-records` | The journal has at least four `permissions-changed` records and one `agent-removed`. |
+
+Closing a session to a server an agent lost is covered by the router tests until a losable server that runs exists (Phases 4 and 7).
+
+### Runs so far
+
+| Date | Host | systemd | Result |
+|---|---|---|---|
+| | | | |
