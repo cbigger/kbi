@@ -130,6 +130,8 @@ pub enum TimerId {
         owner: SessionOwner,
         target: SessionTarget,
     },
+    /// Time to look up connected accounts again (ADR-0009 d12).
+    PermissionRefresh,
 }
 
 /// Something that happened, delivered to the router.
@@ -144,6 +146,11 @@ pub enum Input {
     },
     /// The driver could not resolve an agent's permissions.
     PermissionsFailed { conn: ConnId, reason: String },
+    /// An account was looked up again, for every connection it has.
+    PermissionsRefreshed {
+        uid: u32,
+        result: Result<Permissions, String>,
+    },
     /// A message arrived from an agent connection.
     AgentMessage { conn: ConnId, message: Message },
     /// An agent connection sent input that is not a valid message.
@@ -205,6 +212,8 @@ pub enum Output {
     /// Resolve an agent's permissions from its account (off the router;
     /// ADR-0017 d4).
     ResolvePermissions { conn: ConnId, uid: u32 },
+    /// Look up an account again, for all of its connections.
+    RefreshPermissions { uid: u32 },
     /// Connect a new session.
     OpenSession {
         session: SessionId,

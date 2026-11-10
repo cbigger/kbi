@@ -14,6 +14,7 @@ mod instructions;
 mod lifecycle;
 mod listings;
 mod logging;
+mod refresh;
 mod requests;
 mod resources;
 mod rewrite;
@@ -59,6 +60,8 @@ pub struct RouterSettings {
     /// (ADR-0007 d5).
     pub max_sessions: u32,
     pub max_sessions_ring2: u32,
+    /// Connected accounts are looked up again this often (ADR-0009 d12).
+    pub permission_refresh: Duration,
     /// Separator and wire-name budget (ADR-0013 d8).
     pub wire: WireFormat,
     /// Scheme of the kernel's resource URIs (ADR-0013 d14).
@@ -74,6 +77,7 @@ impl From<&KernelConfig> for RouterSettings {
             backoff_max: Duration::from_millis(c.connection.reconnect_backoff_max_ms),
             max_sessions: c.connection.max_sessions_per_server,
             max_sessions_ring2: c.connection.max_sessions_per_server_ring2,
+            permission_refresh: Duration::from_secs(c.permissions.policy_cache_ttl_secs),
             wire: c.routing.wire.clone(),
             resource_scheme: c.routing.resource_scheme.clone(),
         }
@@ -121,6 +125,10 @@ pub struct Router {
     /// A logical clock for least-recently-used order; the router reads no
     /// real clock.
     use_clock: u64,
+    /// The permission refresh timer is running.
+    refresh_armed: bool,
+    /// Accounts with a refresh lookup in progress.
+    refreshing: BTreeSet<u32>,
     next_session: u64,
     next_request: i64,
 }
@@ -143,6 +151,8 @@ impl Router {
             subscriptions: BTreeMap::new(),
             backoff: HashMap::new(),
             use_clock: 0,
+            refresh_armed: false,
+            refreshing: BTreeSet::new(),
             in_flight: HashMap::new(),
             agent_requests: HashMap::new(),
             progress: HashMap::new(),
@@ -159,6 +169,7 @@ impl Router {
                 self.permissions_resolved(conn, permissions)
             }
             Input::PermissionsFailed { conn, reason } => self.permissions_failed(conn, reason),
+            Input::PermissionsRefreshed { uid, result } => self.permissions_refreshed(uid, result),
             Input::AgentMessage { conn, message } => self.agent_message(conn, message),
             Input::AgentMalformed { conn, error } => self.agent_malformed(conn, error),
             Input::AgentClosed { conn, reason } => self.agent_closed(conn, reason),
@@ -221,6 +232,7 @@ impl Router {
                 generation,
             } => self.idle_timer(session, generation),
             TimerId::Backoff { owner, target } => self.backoff_over(owner, target),
+            TimerId::PermissionRefresh => self.refresh_due(),
         }
     }
 }

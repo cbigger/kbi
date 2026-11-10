@@ -152,6 +152,7 @@ impl Router {
         agent.permissions = Some(permissions);
         agent.state = AgentState::AwaitingInitialize;
         let held = std::mem::take(&mut agent.held);
+        self.arm_refresh();
         for message in held {
             self.agent_message(conn, message);
         }

@@ -2969,3 +2969,144 @@ fn server_logs_go_to_the_journal_and_to_connections_that_asked() {
     assert!(server_logs(&out).is_empty());
     assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
 }
+
+// ── Phase 3 §1: periodic re-resolution, per account ─────────────────────────
+
+fn refreshes(out: &[Output]) -> Vec<u32> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::RefreshPermissions { uid } => Some(*uid),
+            _ => None,
+        })
+        .collect()
+}
+
+fn refresh_timer_started(out: &[Output]) -> bool {
+    out.iter().any(|o| {
+        matches!(
+            o,
+            Output::StartTimer {
+                timer: TimerId::PermissionRefresh,
+                ..
+            }
+        )
+    })
+}
+
+fn fire_refresh(r: &mut Router) -> Vec<Output> {
+    r.handle(Input::TimerFired {
+        timer: TimerId::PermissionRefresh,
+    })
+}
+
+#[test]
+fn the_refresh_timer_starts_with_the_first_agent_and_runs_while_agents_remain() {
+    let mut r = router();
+    r.handle(Input::AgentConnected {
+        conn: C1,
+        peer: peer(1000),
+    });
+    let out = r.handle(Input::PermissionsResolved {
+        conn: C1,
+        permissions: perms(&[]),
+    });
+    assert!(out.contains(&Output::StartTimer {
+        timer: TimerId::PermissionRefresh,
+        after: RouterSettings::default().permission_refresh,
+    }));
+    // A second agent does not start a second timer.
+    r.handle(Input::AgentConnected {
+        conn: C2,
+        peer: peer(1001),
+    });
+    let out = r.handle(Input::PermissionsResolved {
+        conn: C2,
+        permissions: perms(&[]),
+    });
+    assert!(!refresh_timer_started(&out));
+
+    let out = fire_refresh(&mut r);
+    assert!(refresh_timer_started(&out), "re-armed while agents remain");
+    for conn in [C1, C2] {
+        r.handle(Input::AgentClosed {
+            conn,
+            reason: CloseReason::Eof,
+        });
+    }
+    let out = fire_refresh(&mut r);
+    assert!(
+        refreshes(&out).is_empty() && !refresh_timer_started(&out),
+        "stops when none remain"
+    );
+}
+
+#[test]
+fn each_account_is_looked_up_once_whatever_its_connections() {
+    let mut r = router();
+    agent_with(&mut r, C1, 1000, perms(&[]));
+    agent_with(&mut r, C2, 1000, perms(&[]));
+    agent_with(&mut r, C3, 1001, perms(&[]));
+    // Still resolving its first lookup: not refreshed.
+    r.handle(Input::AgentConnected {
+        conn: ConnId(9),
+        peer: peer(1002),
+    });
+    let out = fire_refresh(&mut r);
+    assert_eq!(refreshes(&out), vec![1000, 1001]);
+    // A lookup still running is not requested again.
+    r.handle(Input::PermissionsRefreshed {
+        uid: 1001,
+        result: Ok(perms(&[])),
+    });
+    let out = fire_refresh(&mut r);
+    assert_eq!(refreshes(&out), vec![1001]);
+}
+
+#[test]
+fn a_refresh_updates_every_connection_of_the_account() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&[]));
+    agent_with(&mut r, C2, 1000, perms(&[]));
+    agent_with(&mut r, C3, 1001, perms(&[]));
+    let out = call(&mut r, C1, json!(1), "postgres__query", json!({}));
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32003);
+
+    fire_refresh(&mut r);
+    r.handle(Input::PermissionsRefreshed {
+        uid: 1000,
+        result: Ok(perms(&["postgres"])),
+    });
+    for conn in [C1, C2] {
+        let out = call(&mut r, conn, json!(2), "postgres__query", json!({}));
+        // Allowed: no denial. The shared session may still be connecting,
+        // so the call can be queued rather than sent.
+        assert!(
+            sent_to(&out, Dest::Agent(conn)).is_empty(),
+            "{conn} now has postgres"
+        );
+        assert!(!audits(&out).contains(&AuditEvent::RequestDenied));
+    }
+    let out = call(&mut r, C3, json!(2), "postgres__query", json!({}));
+    assert_eq!(
+        reply_to(&out, C3)["error"]["code"],
+        -32003,
+        "another account is unchanged"
+    );
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_current_permissions() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    fire_refresh(&mut r);
+    r.handle(Input::PermissionsRefreshed {
+        uid: 1000,
+        result: Err("group lookup failed for alice".into()),
+    });
+    let out = call(&mut r, C1, json!(1), "postgres__query", json!({}));
+    assert!(opened(&out).is_some(), "still permitted");
+    // And it is retried on the next cycle.
+    assert_eq!(refreshes(&fire_refresh(&mut r)), vec![1000]);
+}

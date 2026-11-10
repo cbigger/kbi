@@ -416,6 +416,18 @@ impl Driver {
                     let _ = events.send(Event::Input(input)).await;
                 });
             }
+            Output::RefreshPermissions { uid } => {
+                let events = self.events.clone();
+                let kernel_uid = self.kernel_uid;
+                tokio::spawn(async move {
+                    let result =
+                        tokio::task::spawn_blocking(move || permissions::resolve(uid, kernel_uid))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("lookup task failed: {e}")));
+                    let input = Input::PermissionsRefreshed { uid, result };
+                    let _ = events.send(Event::Input(input)).await;
+                });
+            }
             Output::OpenSession { session, target } => {
                 self.opening.insert(session);
                 let path = socket_path(&self.run_dir, &target);
