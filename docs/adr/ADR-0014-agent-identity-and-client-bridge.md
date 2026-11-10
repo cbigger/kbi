@@ -2,6 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
+Amended by: ADR-0022 (d14)
 Amends: ADR-0003 decisions 1 and 2 (per-agent core-fs identity, home directory and sandbox), ADR-0007 decisions 10, 21 and 22 (which connection a session's capabilities and relays refer to), ADR-0009 decision 10 (root agents), ADR-0011 decision 6 (adopted accounts), ADR-0009 decision 14 (kbi-apply writable paths); architecture.md Revision 2 sections 3.6, 8.3 and 9 (agent home directories)
 Source: audit finding D1 (kbi-audit-2026-10-20.md)
 

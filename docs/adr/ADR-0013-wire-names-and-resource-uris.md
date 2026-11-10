@@ -2,6 +2,7 @@
 
 Date: 2026-11-04
 Status: Proposed
+Amended by: ADR-0018 (d11); ADR-0022 (d8)
 Supersedes: ADR-0004 decisions 3 and 4 (tool name restrictions, exclusion, and the fixed length budget) and the URI encoding in decision 5
 Amends: ADR-0004 decisions 5 and 6; ADR-0007 decision 21 (relayed sampling content); architecture.md Revision 2 section 6 (routing settings), section 11 (message pipeline) and the naming summary
 Source: audit findings C1, C2 and C3 (kbi-audit-2026-10-20.md)

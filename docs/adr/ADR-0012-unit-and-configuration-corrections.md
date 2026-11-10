@@ -2,6 +2,7 @@
 
 Date: 2026-10-21
 Status: Proposed
+Amended by: ADR-0020 (d2); ADR-0021 (d14, d15); ADR-0024 (d8)
 Amends: architecture.md Revision 2 sections 3.3 (polkit rule), 3.5 (kbi-apply service), 3.6 (core-fs template), 3.7 (egress), 3.8 (postgres example), 3.9 (github example), 3.10 (sketchybot example), 4.1 and 4.2 (example manifests), 7 (tiers), and the unit-validation convention in section 3; ADR-0002 decisions 1 and 2; ADR-0005 decisions 6 and 7; the shipped `ring2.service.template`
 Source: audit findings B1 to B6, B8 and B11 to B16 (kbi-audit-2026-10-20.md). B7 is resolved by ADR-0010, B9 by ADR-0009 and B10 by ADR-0008.
 

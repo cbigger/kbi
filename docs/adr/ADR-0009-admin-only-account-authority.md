@@ -2,6 +2,7 @@
 
 Date: 2026-10-21
 Status: Proposed
+Amended by: ADR-0010 (d11); ADR-0011 (d2, d6, d13); ADR-0014 (d10, d14); ADR-0016 (d2); ADR-0019 (d1); ADR-0020 (d14 to d16); ADR-0022 (d14, d15)
 Supersedes: ADR-0002 decision 3 (account verbs submitted by agent-gateway) and the account rules in ADR-0002 decision 5; architecture.md Revision 2 section 3.5 ("Accounts" rule and the kbi-apply-accounts socket), section 8.1 (kbi-apply-accounts group), section 8.4 (service account note) and the `account_requests` setting in section 6.1
 Amends: ADR-0003 decision 3 (source of per-agent path grants), ADR-0006 decision 6 (CLI routing), ADR-0008 decision 10 (request channels), Revision 2 sections 2, 3.4, 6, 9, 12 and 13
 Source: audit findings A3, B9 and D2 (kbi-audit-2026-10-20.md)

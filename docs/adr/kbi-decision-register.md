@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0024, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0025, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -333,7 +333,16 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 
 ## 23. Implementation phases (approved for Revision 3)
 
-0 Groundwork. 1 Kernel core. 2 First end-to-end path. 3 Identity and permissions. 4 kbi-apply (including server accounts). 5 Per-agent core-fs. 6 Agent-gateway. 7 Policy, registry and install flow. 8 Transports and egress. 9 Per-agent packages (ADR-0020). 10 Notifications. 11 Sampling and elicitation. 12 Operations tooling. 13 Tasks (deferred). 14 Hardening. The CLI grows within each phase. Phase content is as presented in the Revision 3 plan.
+0 Groundwork. 1 Kernel core (complete). 2 First end-to-end path. 3 Identity and permissions. 4 kbi-apply (including server accounts). 5 Per-agent core-fs. 6 Agent-gateway. 7 Policy, registry and install flow. 8 Transports and egress. 9 Per-agent packages (ADR-0020). 10 Notifications (merged). 11 Sampling and elicitation. 12 Operations tooling. 13 Tasks (deferred). 14 Hardening. The CLI grows within each phase. Phase content is as in architecture.md section 15.
+
+| Decision | Source |
+|---|---|
+| Phase numbers are kept; merged phases keep their number with a pointer. | 0025 d1 |
+| Phase 2 keeps its live-host milestone (verification in a VM, not use). It also takes MCP logging. | 0025 d2 |
+| Phase 3 is periodic re-resolution and revocation in the router. The control socket, `kbi agent refresh`, installed packages in the catalog, and platform install (`kbi platform install` with its requirement checks) are in Phase 4. | 0025 d3, d4 |
+| Phase 6 is the agent-gateway server and the kernel's profile request. The router holds `initialize` until the profile arrives, with a timeout and the fallback. | 0025 d5 |
+| Phase 10 is merged: logging into Phase 2, relayed cancellation into Phase 11. Phase 11 also advertises client capabilities per session. | 0025 d6, d7 |
+| Each phase starts with a plan document in `docs/plans/`, drawn from this register. | 0025 d9 |
 
 ## 24. Open items carried forward
 
@@ -364,6 +373,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
 - Userdb as the preferred account back end, and nss-systemd alone as the detection rule (ADR-0022).
 - A minimum wire budget of 32 (ADR-0022).
+- Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).

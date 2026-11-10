@@ -24,6 +24,7 @@ Index:
 ## ADR-0001: Server socket and service model
 
 Status: Proposed
+Superseded in part by: ADR-0007 (d2, d6, d7); ADR-0015 (d5)
 Supersedes: Sections 3.3 to 3.5 (socket and stdio wiring), part of Section 10 (eager connection)
 
 ### Context
@@ -64,6 +65,8 @@ Confirm the listening-socket behavior for non-accepting socket units in systemd.
 ## ADR-0002: Unit validation, scoped kernel privileges, and the kbi-apply helper
 
 Status: Proposed
+Superseded in part by: ADR-0008 (d4, d5); ADR-0009 (d3, d5); ADR-0020 (d5)
+Amended by: ADR-0008 (d3); ADR-0010 (d6); ADR-0012 (d1, d2)
 Supersedes: Sections 3.2 and 3.3 (kernel and policy unit privileges), the unit-writing responsibilities of the policy server and group and user management in agent-gateway
 
 ### Context
@@ -107,6 +110,8 @@ Confirm that a polkit rule can match on unit name for the manage-units action on
 ## ADR-0003: Per-agent core-fs instances and gated Tier 1 tools
 
 Status: Proposed
+Superseded in part by: ADR-0016 (d4)
+Amended by: ADR-0007 (d6); ADR-0009 (d3); ADR-0011 (d1); ADR-0014 (d1, d2); ADR-0017 (d7); ADR-0020 (d6)
 Supersedes: core-fs as a single Ring 0 DynamicUser service; Tier 1 default listing (Section 7); step 9 of the boot sequence
 
 ### Context
@@ -140,6 +145,8 @@ Core-fs is Tier 1, so every agent sees execute_command and write_file. As a sing
 ## ADR-0004: Wire format for namespaced names
 
 Status: Proposed
+Superseded in part by: ADR-0013 (d3, d4, d5)
+Amended by: ADR-0011 (d2); ADR-0013 (d5, d6); ADR-0018 (d6)
 Supersedes: Section 6 routing settings; the slash-separated namespacing in the README and Sections 2 and 11
 
 ### Context
@@ -175,6 +182,8 @@ Check the tool name rules in the 2025-11-25 MCP specification and in each target
 ## ADR-0005: Transport adapters and the egress proxy
 
 Status: Proposed
+Superseded in part by: ADR-0016 (open item on token refresh)
+Amended by: ADR-0007 (d3 to d5); ADR-0010 (d7, d10); ADR-0011 (d7); ADR-0012 (d6, d7); ADR-0016 (d6, d7, d10)
 Supersedes: The network sections of the manifest schema and the Ring 1 and Ring 2 network profiles (Sections 3.4, 3.5, 4.1)
 
 ### Context
@@ -212,6 +221,8 @@ The platform assumes every server speaks MCP over a socket it can accept on. Man
 ## ADR-0006: Component inventory, boot sequence, and documentation amendments
 
 Status: Proposed
+Superseded in part by: ADR-0017 (d3)
+Amended by: ADR-0008 (d2); ADR-0009 (d6); ADR-0010 (d5, d6)
 Depends on: ADR-0001 to ADR-0005
 
 ### Context

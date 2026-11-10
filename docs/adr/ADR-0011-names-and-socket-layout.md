@@ -2,6 +2,7 @@
 
 Date: 2026-10-21
 Status: Proposed
+Amended by: ADR-0014 (d6); ADR-0016 (d1); ADR-0020 (d1)
 Supersedes: The `socket_pattern` setting in architecture.md Revision 2 section 6 (`[per_agent]`); the socket paths in Revision 2 sections 3.4, 3.6, 3.7 and 9; the fixed `agent-<name>` user naming in Revision 2 sections 3.6 and 8.3; the `agent_uid_min` and `agent_uid_max` settings in section 6.1
 Amends: ADR-0003 decision 1 (per-agent socket naming and the user an instance runs as), ADR-0004 decision 2 (server name grammar, now in a shared crate), ADR-0005 decision 7 (egress socket location), ADR-0009 decisions 2, 6 and 13 (agent identity, allocation, add and remove)
 Source: audit finding A5 (kbi-audit-2026-10-20.md)

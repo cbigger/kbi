@@ -2,6 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
+Amended by: ADR-0018 (d2); ADR-0019 (d4)
 Supersedes: ADR-0001 decision 5 (manifest snapshot as the pre-connection listing); the `arguments:` tool declarations in architecture.md Revision 2 section 4 and the snapshot description in section 4.1; step 9 of the boot sequence in section 10
 Amends: ADR-0007 decisions 8 and 9 (control sessions for any server), ADR-0010 decisions 12 and 14 (registry snapshots, kernel loading the listing at install), Revision 2 sections 7 (tiers.yaml), 10.1 and 11
 Source: audit finding A6 (kbi-audit-2026-10-20.md)

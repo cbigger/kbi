@@ -2,6 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
+Amended by: ADR-0021 (d3)
 Supersedes: The core-fs network drop-in in architecture.md Revision 2 section 3.6 (`PrivateNetwork=no` with `IPAddressAllow`); ADR-0003 decision 4 (default-denied network); the ADR-0005 open item on token refresh
 Amends: ADR-0005 decisions 6, 7 and 10; ADR-0009 decision 2 (agent record network field); ADR-0010 decision 3 (ownership table) and decision 6 (approval record contents); ADR-0011 decision 1 (agent egress socket); Revision 2 sections 3.7, 3.9, 4.3 and 12
 Source: audit findings A7, C4, C5 and C6 (kbi-audit-2026-10-20.md)

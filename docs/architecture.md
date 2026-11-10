@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0024 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0025 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -25,6 +25,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
 - **No per-tool permissions.** `tier1_gated` is removed from `tiers.yaml`. The compiled-in exec gate is the only tool-level gate (ADR-0023; 8).
 - **systemd-resolved is required.** Egress proxies resolve names only through its stub at `127.0.0.53`. Platform install checks for it and refuses without it (ADR-0024; 3.7, 3.8, Appendix A).
+- **Phase plan after Phase 1.** Phase 1 built much of the later kernel work. Phase 3's control socket moves to Phase 4, platform install gets a home in Phase 4, Phase 10 is merged into Phases 2 and 11, and Phase 6 shrinks to the agent-gateway server (ADR-0025; 15).
 
 ---
 
@@ -2440,21 +2441,27 @@ The CLI grows in every phase: each phase adds the commands its features need.
 
 Tested with deterministic router tests and hand-crafted socket peers.
 
+**Complete.** Because the router does no I/O, Phase 1 also built later phases' kernel logic (ADR-0025):
+- from Phase 2: `Type=notify` and the audit stream;
+- from Phase 3: peer credentials, the NSS lookup outside the router, root agents, same-UID access and several connections per agent;
+- from Phase 5: routing to the per-agent core-fs socket and the exec gate;
+- from Phase 6: the meta-tools, the no-argument view, `read_skill` with server instructions, and the fallback instructions;
+- from Phase 10: progress, cancellation, subscriptions, `list_changed` fan-out and notification ownership checks.
+
 ### Phase 2: First End-to-End Path
 - One native test server, built on the `kbi-server` crate, under real systemd units.
 - Lifecycle: socket activation, lazy connect, control sessions, idle release, the session cap and the listing cache.
 - The kernel as `Type=notify`, with no required system servers.
 - The audit stream to the journal.
 - Failure reporting and `kbi server reset`.
+- MCP logging: `logging/setLevel`, and server `notifications/message` to that session's agent and the journal (moved from Phase 10, ADR-0025).
 
-Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/call` on the server, on a live host.
+Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/call` on the server, on a live host. Live-host checks in a VM are verification, expected before the MVP.
 
 ### Phase 3: Identity and Permissions
-- SO_PEERCRED and the kernel's own NSS group lookup, outside the router.
-- Root agents and documented same-UID access.
-- Several connections per agent.
-- The kernel control socket, live revocation and the cache fallback.
-- `kbi agent refresh`.
+Peer credentials, the NSS lookup, root agents, same-UID access and several connections per agent were built in Phase 1. What remains needs no kbi-apply (ADR-0025):
+- Periodic re-resolution of connected agents' permissions every `policy_cache_ttl_secs`.
+- Revocation in the router: sessions to lost servers closed, `list_changed` sent, and removed accounts disconnected.
 
 ### Phase 4: kbi-apply
 - **Sockets:** admin and units, with `Sockets=`.
@@ -2462,7 +2469,9 @@ Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/cal
 - **Outputs:** hashes, saved edits and `rerender`.
 - **Packages:** strict tar reader, quarantine and digest-bound install.
 - **Accounts:** userdb and shadow-utils back ends, record application, `kbi-apply-boot.service`, server accounts `kbi-mcp-<name>` (ADR-0020).
-- **Kernel notifications.**
+- **Kernel notifications:** the kernel control socket, re-resolution on notification, and `kbi agent refresh` (moved from Phase 3, ADR-0025).
+- **Catalog:** installed packages join the kernel's catalog.
+- **Platform install:** `kbi platform install`, run as root: platform accounts and runtime directories, the account back end and `home_base`, and the requirement checks: systemd version, systemd-resolved and its stub (ADR-0024), one filesystem for quarantine and packages (ADR-0010), and userdb only where nss-systemd and systemd-userdbd are active (ADR-0022).
 - **Fuzzing and hostile fixtures from the start.**
 
 The CLI gains `kbi agent` record commands.
@@ -2476,8 +2485,9 @@ The CLI gains `kbi agent` record commands.
 - Network modes `none` and `full`.
 
 ### Phase 6: Agent-gateway
-- Profiles: tier classification, `hide` lists, and assembly of KBI instructions with untrusted-text handling.
-- Kernel side: profile requests at connect and on change; `list_namespace_tools` without arguments; `read_skill` with the server's own instructions; the fallback when agent-gateway is down.
+The kernel side was built in Phase 1: the meta-tools, the no-argument view, `read_skill` with server instructions, tiers and hide lists through `kbi-tiers`, and the fallback instructions. What remains (ADR-0025):
+- The agent-gateway server: profiles from tier classification, `hide` lists, and KBI instructions with untrusted-text handling.
+- The kernel's profile request at connect and on change. The router holds an agent's `initialize` response until the profile arrives, with a timeout after which it uses the fallback.
 
 ### Phase 7: Policy, Registry and Install Flow
 - **Registry:** quarantine validation and the catalog.
@@ -2503,16 +2513,13 @@ The CLI gains `kbi agent` record commands.
 - `home_access` binds.
 - Instances enabled and disabled from agent records.
 - Root-agent instances.
-- Kernel routing by (agent, server) for packages.
+- Kernel routing by (agent, server) for packages: catalog entries mark per-agent instancing, and the routing target follows.
 - Install review wording.
 
 Builds on the core-fs sandbox (Phase 5) and the shim (Phase 8) (ADR-0020).
 
-### Phase 10: Notifications
-- Progress and cancellation, including relayed requests.
-- Per-session subscriptions and logging.
-- `list_changed` fan-out for every listing type.
-- Ownership checks on every notification.
+### Phase 10: Notifications (merged)
+Built in Phase 1, except server logging (now Phase 2) and the cancellation of relayed requests (now Phase 11) (ADR-0025).
 
 ### Phase 11: Sampling and Elicitation
 - **Attribution:** the attribution rules; serialization for servers that cannot correlate; Ring 2 ignoring server claims.
@@ -2520,6 +2527,8 @@ Builds on the core-fs sandbox (Phase 5) and the shim (Phase 8) (ADR-0020).
 - **Budgets** by identity.
 - **Roots** forwarding.
 - **Sampling server:** fallback through it.
+- **Cancellation** of relayed requests (moved from Phase 10, ADR-0025).
+- **Client capabilities** advertised per session from the agent's live connections (ADR-0014 d8).
 
 ### Phase 12: Operations Tooling
 - `kbi doctor`: ownership table, foreign drop-ins, record differences, unknown keys, profile mismatches, and the platform requirements (systemd-resolved and its stub, ADR-0024).
@@ -2672,5 +2681,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0022 | systemd verification results, shadow-utils as the default account back end, and the minimum wire budget |
 | 0023 | Remove `tier1_gated` from tiers.yaml |
 | 0024 | systemd-resolved is a platform requirement |
+| 0025 | The phase plan after Phase 1 |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0024 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0025 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
