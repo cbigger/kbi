@@ -2568,7 +2568,7 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 **systemd and units**
 - `Accept=no` sockets pass the listening socket through sd_listen_fds. **Verified** (audit).
 - Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk. **Verified** for `kbi-core-fs@` by the Phase 2 live run, including idle exit and reactivation (`scripts/live/README.md`).
-- `ListenStream=` under `/run/kbi/agents/<user>/` creates the directory with `DirectoryMode=`, with modes that let the kernel connect (ADR-0011).
+- `ListenStream=` under `/run/kbi/agents/<user>/` creates the directory with `DirectoryMode=`, with modes that let the kernel connect (ADR-0011). **Verified** by the Phase 2 live run: `kbi-core-fs@<user>.socket` created the directory, and the kernel connected as `kbi-kernel` (`scripts/live/README.md`).
 - `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012). **Verified** for a static account and a dynamic user, including that the directory is unreachable without the bind (ADR-0022).
 - `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012). **Required before Phase 8** (ADR-0024); not yet run, because the Debian 13 host had no systemd-resolved.
 - At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012). **Verified** (ADR-0022).
