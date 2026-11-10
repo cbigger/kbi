@@ -3110,3 +3110,192 @@ fn a_failed_refresh_keeps_the_current_permissions() {
     // And it is retried on the next cycle.
     assert_eq!(refreshes(&fire_refresh(&mut r)), vec![1000]);
 }
+
+// ── Phase 3 §2: applying a change ───────────────────────────────────────────
+
+fn refresh_to(r: &mut Router, uid: u32, p: Permissions) -> Vec<Output> {
+    fire_refresh(r);
+    r.handle(Input::PermissionsRefreshed { uid, result: Ok(p) })
+}
+
+fn cancels_on(out: &[Output], s: SessionId) -> Vec<Value> {
+    sent_to(out, Dest::Session(s))
+        .into_iter()
+        .filter(|m| m["method"] == "notifications/cancelled")
+        .collect()
+}
+
+#[test]
+fn a_lost_server_closes_the_accounts_sessions_with_a_permission_error() {
+    let mut r = router();
+    let (s, _) = one_call_in_flight(&mut r);
+    // Another account on the same server is unaffected.
+    agent_with(&mut r, C2, 1001, perms(&["postgres"]));
+    let (s_other, _) = call_reaches(&mut r, C2, json!("x"));
+
+    let out = refresh_to(&mut r, 1000, perms(&[]));
+    assert_eq!(closed(&out), vec![s]);
+    let e = reply_to(&out, C1);
+    assert_eq!(e["id"], "a1");
+    assert_eq!(e["error"]["code"], -32003);
+    assert_eq!(e["error"]["data"], "access to server postgres was revoked");
+    assert!(audits(&out).contains(&AuditEvent::PermissionsChanged));
+    assert!(r.sessions.contains_key(&s_other));
+    let out = call(&mut r, C1, json!(2), "postgres__query", json!({}));
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32003);
+}
+
+#[test]
+fn revoked_exec_cancels_gated_calls_only() {
+    let mut r = router();
+    routes(&mut r);
+    let with_exec = Permissions {
+        exec: true,
+        ..perms(&[])
+    };
+    agent_with(&mut r, C1, 1000, with_exec.clone());
+    let out = call(&mut r, C1, json!("w"), "core-fs__write_file", json!({}));
+    let (s, _) = opened(&out).unwrap();
+    let flushed = make_ready(&mut r, s);
+    let write = calls_on(&flushed, s)[0].clone();
+    let out = call(&mut r, C1, json!("r"), "core-fs__read_file", json!({}));
+    let read = calls_on(&out, s)[0].clone();
+
+    let out = refresh_to(&mut r, 1000, perms(&[]));
+    let cancels = cancels_on(&out, s);
+    assert_eq!(cancels.len(), 1, "only the gated call");
+    assert_eq!(cancels[0]["params"]["requestId"], write["id"]);
+    let e = reply_to(&out, C1);
+    assert_eq!(e["id"], "w");
+    assert_eq!(e["error"]["data"], "exec was revoked");
+    assert!(closed(&out).is_empty(), "core-fs itself is still permitted");
+
+    // The read finishes normally; a late reply to the write is ignored.
+    let out = reply(&mut r, s, &read);
+    assert_eq!(reply_to(&out, C1)["id"], "r");
+    let out = reply(&mut r, s, &write);
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+}
+
+#[test]
+fn a_queued_gated_call_is_never_sent_once_exec_is_revoked() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(
+        &mut r,
+        C1,
+        1000,
+        Permissions {
+            exec: true,
+            ..perms(&[])
+        },
+    );
+    let out = call(&mut r, C1, json!("w"), "core-fs__write_file", json!({}));
+    let (s, _) = opened(&out).unwrap();
+    let out = refresh_to(&mut r, 1000, perms(&[]));
+    assert_eq!(reply_to(&out, C1)["error"]["data"], "exec was revoked");
+    let flushed = make_ready(&mut r, s);
+    assert!(calls_on(&flushed, s).is_empty());
+}
+
+#[test]
+fn a_renamed_account_loses_its_per_agent_sessions() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let (fs, _) = opened(&call(&mut r, C1, json!(1), "core-fs__read_file", json!({}))).unwrap();
+    let (pg, _) = call_reaches(&mut r, C1, json!(2));
+    let renamed = Permissions {
+        username: Some("alicia".into()),
+        ..perms(&["postgres"])
+    };
+    let out = refresh_to(&mut r, 1000, renamed);
+    assert_eq!(closed(&out), vec![fs]);
+    assert!(r.sessions.contains_key(&pg));
+    let e = sent_to(&out, Dest::Agent(C1))
+        .into_iter()
+        .find(|m| m["id"] == 1)
+        .unwrap();
+    assert_eq!(e["error"]["data"], "the account was renamed");
+    // The next call goes to the instance under the new name.
+    let out = call(&mut r, C1, json!(3), "core-fs__read_file", json!({}));
+    assert_eq!(
+        opened(&out).unwrap().1,
+        SessionTarget::PerAgent {
+            server: "core-fs".into(),
+            user: "alicia".into()
+        }
+    );
+}
+
+#[test]
+fn a_change_tells_initialized_connections_and_no_change_tells_no_one() {
+    let mut r = router();
+    routes(&mut r);
+    ready_with(&mut r, C1, 1000, perms(&[]));
+    agent_with(&mut r, C2, 1000, perms(&[]));
+    let out = refresh_to(&mut r, 1000, perms(&["postgres"]));
+    assert_eq!(
+        notifications_to(&out, C1),
+        [
+            "notifications/tools/list_changed",
+            "notifications/prompts/list_changed",
+            "notifications/resources/list_changed"
+        ]
+    );
+    assert!(
+        sent_to(&out, Dest::Agent(C2)).is_empty(),
+        "not initialized yet"
+    );
+    let record = out
+        .iter()
+        .find_map(|o| match o {
+            Output::Audit(a) if a.event == AuditEvent::PermissionsChanged => Some(a.detail.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(record["gained"], json!(["postgres"]));
+    assert_eq!(record["lost"], json!([]));
+
+    let out = refresh_to(&mut r, 1000, perms(&["postgres"]));
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty() && audits(&out).is_empty());
+}
+
+#[test]
+fn a_namespace_revoked_while_its_listing_was_fetched_is_not_revealed() {
+    let mut r = platform(&["postgres"], "");
+    // Bob's request starts the fetch, over Bob's session; Alice waits on it.
+    let bob = Permissions {
+        username: Some("bob".into()),
+        ..perms(&["postgres"])
+    };
+    agent_with(&mut r, C2, 1001, bob);
+    meta(
+        &mut r,
+        C2,
+        json!(1),
+        "list_namespace_tools",
+        json!({"namespace":"postgres"}),
+    );
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    meta(
+        &mut r,
+        C1,
+        json!(1),
+        "list_namespace_tools",
+        json!({"namespace":"postgres"}),
+    );
+
+    // Alice loses postgres before the listing arrives.
+    let out = refresh_to(&mut r, 1000, perms(&[]));
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty(), "still waiting");
+    let out = serve(&mut r, "postgres", tool_list(&["query"]));
+    let alice = reply_to(&out, C1)["result"].clone();
+    assert_eq!(alice["isError"], true);
+    assert_eq!(alice["content"][0]["text"], "unknown namespace: postgres");
+    let bob = reply_to(&out, C2)["result"].clone();
+    assert_eq!(
+        bob["structuredContent"]["tools"][0]["name"],
+        "postgres__query"
+    );
+}

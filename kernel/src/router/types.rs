@@ -55,6 +55,21 @@ pub struct Permissions {
     pub full_access: bool,
 }
 
+impl Permissions {
+    /// Whether these permissions allow `server`. Every agent has its own
+    /// core-fs (ADR-0003 d1); other servers need `kbi-server-<name>` or full
+    /// access.
+    pub fn permits(&self, server: &str) -> bool {
+        self.full_access || server == "core-fs" || self.servers.contains(server)
+    }
+
+    /// Whether these permissions allow exec-gated tools (ADR-0003 d5,
+    /// ADR-0010 d18).
+    pub fn has_exec(&self) -> bool {
+        self.full_access || self.exec
+    }
+}
+
 /// Who a session works for. Sessions are keyed by (owner, target), so all
 /// connections from one account share its sessions (ADR-0014 d6).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -271,6 +286,7 @@ pub enum AuditEvent {
     InvalidListingEntry,
     DuplicateName,
     NameCollision,
+    PermissionsChanged,
 }
 
 impl AuditEvent {
@@ -295,6 +311,7 @@ impl AuditEvent {
             AuditEvent::InvalidListingEntry => "invalid-listing-entry",
             AuditEvent::DuplicateName => "duplicate-name",
             AuditEvent::NameCollision => "name-collision",
+            AuditEvent::PermissionsChanged => "permissions-changed",
         }
     }
 }

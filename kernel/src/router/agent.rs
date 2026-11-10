@@ -83,15 +83,12 @@ impl AgentConn {
     }
 
     pub fn may_use(&self, server: &str) -> bool {
-        let Some(p) = self.permissions() else {
-            return false;
-        };
-        p.full_access || server == "core-fs" || p.servers.contains(server)
+        self.permissions().is_some_and(|p| p.permits(server))
     }
 
     /// Whether the agent may use exec-gated tools (ADR-0003 d5, ADR-0010 d18).
     pub fn has_exec(&self) -> bool {
-        self.permissions().is_some_and(|p| p.full_access || p.exec)
+        self.permissions().is_some_and(|p| p.has_exec())
     }
 }
 

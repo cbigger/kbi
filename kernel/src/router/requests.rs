@@ -40,16 +40,23 @@ pub(super) struct InFlight {
     /// For a forwarded `resources/subscribe`: the original URI, so a failed
     /// subscription is not recorded.
     pub subscription: Option<String>,
+    /// A call to an exec-gated tool, cancelled if exec is revoked.
+    pub exec_gated: bool,
 }
 
 /// Kernel request IDs in the order they were issued, so outputs are
 /// deterministic.
 fn in_order(mut ids: Vec<RequestId>) -> Vec<RequestId> {
-    ids.sort_by_key(|id| match id {
+    ids.sort_by_key(order_key);
+    ids
+}
+
+/// The order kernel request IDs were issued in.
+pub(super) fn order_key(id: &RequestId) -> (u8, i64, String) {
+    match id {
         RequestId::Number(n) => (0, *n, String::new()),
         RequestId::String(s) => (1, 0, s.clone()),
-    });
-    ids
+    }
 }
 
 /// A progress token as a map key: strings as-is, integers in decimal.
@@ -113,6 +120,7 @@ impl Router {
                 progress_key,
                 cancelled: false,
                 subscription: None,
+                exec_gated: false,
             },
         );
     }
@@ -288,9 +296,13 @@ impl Router {
             return;
         };
         // Tool arguments are opaque: only the name is rewritten (ADR-0013 d17).
+        let gated = is_exec_gated(&route.server, &route.original);
         let mut params = req.params.unwrap_or_else(|| json!({}));
         params["name"] = json!(route.original);
-        self.forward(conn, req.id, session, protocol::METHOD_TOOLS_CALL, params);
+        let kernel_id = self.forward(conn, req.id, session, protocol::METHOD_TOOLS_CALL, params);
+        if let Some(entry) = self.in_flight.get_mut(&kernel_id) {
+            entry.exec_gated = gated;
+        }
     }
 
     /// `notifications/cancelled` from an agent (ADR-0007 d18).
@@ -506,6 +518,17 @@ impl Router {
 
     /// A session ended: fail everything in flight on it (ADR-0007 d7).
     pub(super) fn fail_session_requests(&mut self, session: SessionId, server: &str, reason: &str) {
+        self.fail_session_requests_with(session, reason, unavailable(server, reason));
+    }
+
+    /// Fail everything in flight on a session with `error` for agents, and
+    /// `reason` for the kernel's own listing fetches.
+    pub(super) fn fail_session_requests_with(
+        &mut self,
+        session: SessionId,
+        reason: &str,
+        error: RpcError,
+    ) {
         let ids: Vec<RequestId> = self
             .in_flight
             .iter()
@@ -525,11 +548,7 @@ impl Router {
                     conn, original_id, ..
                 } => {
                     if self.agents.contains_key(&conn) {
-                        self.respond_error(
-                            Dest::Agent(conn),
-                            Some(original_id),
-                            unavailable(server, reason),
-                        );
+                        self.respond_error(Dest::Agent(conn), Some(original_id), error.clone());
                     }
                 }
                 Origin::Listing { server, kind } => self.fetch_failed(&server, kind, reason),

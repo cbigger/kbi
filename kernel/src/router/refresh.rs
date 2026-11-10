@@ -10,8 +10,17 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::json;
+
 use super::agent::AgentState;
-use super::{Output, Permissions, Router, TimerId};
+use super::errors::{permission_denied, unavailable};
+use super::requests::order_key;
+use super::{
+    AuditEvent, ConnId, Dest, Output, Permissions, Router, SessionId, SessionOwner, SessionTarget,
+    TimerId,
+};
+use crate::jsonrpc::types::RequestId;
+use crate::mcp::protocol;
 
 impl Router {
     /// Accounts with resolved permissions.
@@ -60,13 +69,101 @@ impl Router {
     /// permissions until the next cycle (Phase 3 plan, design call 3).
     pub(super) fn permissions_refreshed(&mut self, uid: u32, result: Result<Permissions, String>) {
         self.refreshing.remove(&uid);
-        let Ok(permissions) = result else {
+        let Ok(new) = result else {
             return;
         };
+        let old = self
+            .agents
+            .values()
+            .find(|a| a.peer.uid == uid && a.state != AgentState::Resolving)
+            .and_then(|a| a.permissions.clone());
         for agent in self.agents.values_mut() {
             if agent.peer.uid == uid && agent.state != AgentState::Resolving {
-                agent.permissions = Some(permissions.clone());
+                agent.permissions = Some(new.clone());
             }
+        }
+        if let Some(old) = old.filter(|old| *old != new) {
+            self.apply_change(uid, &old, &new);
+        }
+    }
+
+    /// An account's permissions changed: act on what it lost, and tell its
+    /// connections (ADR-0009 d12).
+    fn apply_change(&mut self, uid: u32, old: &Permissions, new: &Permissions) {
+        let gained: Vec<&String> = new.servers.difference(&old.servers).collect();
+        let lost: Vec<&String> = old.servers.difference(&new.servers).collect();
+        self.audit(
+            AuditEvent::PermissionsChanged,
+            json!({
+                "uid": uid,
+                "gained": gained,
+                "lost": lost,
+                "exec": { "from": old.has_exec(), "to": new.has_exec() },
+                "username": { "from": old.username, "to": new.username },
+            }),
+        );
+
+        let owned: Vec<(SessionId, SessionTarget)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.owner == SessionOwner::Agent(uid))
+            .map(|(id, s)| (*id, s.target.clone()))
+            .collect();
+        for (session, target) in owned {
+            let server = target.server().to_string();
+            if !new.permits(&server) {
+                // Revocation, not an outage (Phase 3 plan, design call 5).
+                let error = permission_denied(&format!("access to server {server} was revoked"));
+                self.end_session(session, "access revoked", error);
+            } else if let SessionTarget::PerAgent { user, .. } = &target {
+                // Per-agent sockets are named by user (ADR-0011 d1).
+                if new.username.as_deref() != Some(user.as_str()) {
+                    let error = unavailable(&server, "the account was renamed");
+                    self.end_session(session, "account renamed", error);
+                }
+            }
+        }
+
+        if old.has_exec() && !new.has_exec() {
+            self.cancel_gated_calls(uid);
+        }
+
+        let conns: Vec<ConnId> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.peer.uid == uid && a.state == AgentState::Ready)
+            .map(|(c, _)| *c)
+            .collect();
+        for conn in conns {
+            for method in [
+                protocol::NOTIF_TOOLS_LIST_CHANGED,
+                protocol::NOTIF_PROMPTS_LIST_CHANGED,
+                protocol::NOTIF_RESOURCES_LIST_CHANGED,
+            ] {
+                self.notify(Dest::Agent(conn), method, None);
+            }
+        }
+    }
+
+    /// Exec was revoked: cancel the account's exec-gated calls. Core-fs is
+    /// sent `notifications/cancelled`; from Phase 5 it terminates the
+    /// command (Phase 3 plan, design call 4).
+    fn cancel_gated_calls(&mut self, uid: u32) {
+        let mut gated: Vec<(RequestId, ConnId, RequestId)> = self
+            .in_flight
+            .iter()
+            .filter(|(_, e)| e.exec_gated && !e.cancelled)
+            .filter_map(|(id, e)| {
+                let (conn, original) = e.origin.agent()?;
+                let mine = self.agents.get(&conn).is_some_and(|a| a.peer.uid == uid);
+                mine.then(|| (id.clone(), conn, original.clone()))
+            })
+            .collect();
+        gated.sort_by_key(|(id, _, _)| order_key(id));
+        for (kernel_id, conn, original_id) in gated {
+            self.cancel_in_flight(&kernel_id, json!("exec was revoked"));
+            let error = permission_denied("exec was revoked");
+            self.respond_error(Dest::Agent(conn), Some(original_id), error);
         }
     }
 }

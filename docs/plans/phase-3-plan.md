@@ -86,3 +86,25 @@ Choices not specified above, recorded as each section is done. Those that shape 
    - the interval is `RouterSettings::permission_refresh`, from `[permissions] policy_cache_ttl_secs`.
 6. **The driver** reuses the connect-time lookup, `permissions::resolve`, on a blocking thread. A lookup task that panics is reported as a failed lookup.
 7. **Lookups have no timeout yet.** A lookup that never returns, for example on a hung NSS backend, would leave that account unrefreshed for good, because of decision 3, and a connection waiting at connect. Root agreed to a 10-second timeout in the driver for every lookup, now part of section 3.
+
+### Section 2: applying a change
+
+1. **What counts as a change.** A change is any difference in the account's permission set: servers, exec, username or full access. An identical set after a refresh produces no audit record and no notifications.
+2. **The audit record**, `permissions-changed`, lists servers gained and lost by group grant. Exec and the username are shown as `from` and `to`. Full access is not diffed: it follows the UID (root, or the kernel's own), which a refresh cannot change.
+3. **Lost servers.** Every session the account owns to a server it no longer may use is closed.
+   - Requests in flight on those sessions fail with -32003, data "access to server X was revoked".
+   - A listing fetch that was running on such a session fails. Another agent's later request fetches it again.
+   - A request that was waiting on that fetch gets the fetch's failure: -32603, data "access revoked".
+4. **Renamed account.** Per-agent sessions whose user is not the new username are closed. Their requests fail with -32603 "the account was renamed", which is not a permission error, because access was not revoked. The next call opens the instance under the new name.
+5. **Revoked exec.**
+   - Calls are marked exec-gated when they are routed, by the compiled-in gate.
+   - On revocation, the account's gated calls are cancelled in the order they were issued. A queued call is removed unsent. A sent call is followed by `notifications/cancelled` with reason "exec was revoked", and its late reply is ignored.
+   - The agent gets -32003, data "exec was revoked".
+   - Calls that are not gated continue.
+6. **`list_changed`.** Any change sends all three, `tools`, `prompts` and `resources`, to the account's initialized connections. Which kinds changed is not worked out, because servers, exec and username-keyed promotions can each affect any of them.
+7. **Rechecking a waiting namespace request.** When a listing arrives, a `list_namespace_tools` that was waiting for it is checked against current permissions. If access was lost meanwhile, the result is "unknown namespace". Waiting aggregated listings already filter when answered.
+8. **Refactors:**
+   - `Permissions::permits` and `Permissions::has_exec`, used by the connections' own checks too;
+   - `end_session(session, reason, error)`, which idle release now uses as well;
+   - `fail_session_requests_with`;
+   - a shared `order_key` for kernel request IDs.

@@ -16,8 +16,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::errors::unavailable;
 use super::session::SessionState;
 use super::{AuditEvent, Output, Router, SessionId, SessionOwner, SessionTarget, TimerId};
+use crate::jsonrpc::types::RpcError;
 
 /// A target's reconnect cool-down.
 #[derive(Debug, Clone)]
@@ -152,6 +154,19 @@ impl Router {
     /// Close a session that has not failed: idle, or evicted for the cap.
     /// Only cancelled requests can remain on it; they are forgotten.
     pub(super) fn release_session(&mut self, session: SessionId, reason: &str) {
+        let Some(server) = self
+            .sessions
+            .get(&session)
+            .map(|s| s.target.server().to_string())
+        else {
+            return;
+        };
+        self.end_session(session, reason, unavailable(&server, reason));
+    }
+
+    /// Close a session on the kernel's decision, failing anything still in
+    /// flight on it with `error`.
+    pub(super) fn end_session(&mut self, session: SessionId, reason: &str, error: RpcError) {
         let Some(s) = self.sessions.remove(&session) else {
             return;
         };
@@ -163,7 +178,7 @@ impl Router {
             json!({ "session": session.to_string(), "server": server, "reason": reason }),
         );
         self.subscriptions.retain(|(sid, _), _| *sid != session);
-        self.fail_session_requests(session, &server, reason);
+        self.fail_session_requests_with(session, reason, error);
         self.out.push(Output::CloseSession { session });
         self.promote_waiting(&s.target);
     }

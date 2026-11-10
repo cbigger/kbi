@@ -256,6 +256,11 @@ impl Router {
     /// `list_namespace_tools` for one namespace: every tool the agent may
     /// see, with its wire and original names, and the server's instructions.
     pub(super) fn answer_namespace_tools(&mut self, conn: ConnId, id: RequestId, server: &str) {
+        // Access may have been revoked while the listing was fetched.
+        if !self.namespace_permitted(conn, server) {
+            let result = tool_error(format!("unknown namespace: {server}"));
+            return self.respond(Dest::Agent(conn), id, result);
+        }
         let Some(listing) = self.listings.get(&(server.to_string(), ListKind::Tools)) else {
             let error = unavailable(server, "no listing");
             return self.respond_error(Dest::Agent(conn), Some(id), error);
