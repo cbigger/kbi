@@ -25,4 +25,7 @@ scripts/lint-units.sh
 step "systemd-analyze verify"
 scripts/verify-units.sh
 
+step "live-host scripts compile"
+python3 -m py_compile scripts/live/*.py
+
 printf '\nAll checks passed.\n'

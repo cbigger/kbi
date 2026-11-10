@@ -2203,7 +2203,7 @@ If a server has no cache:
 
 ### 12.5 Failures and degraded operation
 
-- **Failure reporting.** When a connection to a server fails, the kernel reads the socket and service state from systemd over D-Bus (read-only, unprivileged). It returns an error naming the cause, for example: `server postgres failed: start limit reached; run "kbi server reset postgres"`. `kbi status` shows the same. `kbi server reset <server>` runs `systemctl reset-failed` on both units, with `--agent <user>` for a per-agent server such as core-fs (ADR-0017 d10 and d11).
+- **Failure reporting.** When a connection to a server fails, the kernel reads the socket and service state from systemd over D-Bus (read-only, unprivileged). It returns an error naming the cause, for example: `server postgres failed: start limit reached; run "kbi server reset postgres"`. `kbi status` shows the same. `kbi server reset <server>` runs `systemctl reset-failed` on both units and starts the socket again, with `--agent <user>` for a per-agent server such as core-fs (ADR-0017 d10 and d11). A server that hits its start limit leaves its socket failed and not listening, so clearing the failure alone would not make it reachable.
 - **Degraded operation** (ADR-0017 d9):
   - **agent-gateway down:** default tiers from `tiers.yaml` and plain KBI instructions;
   - **sampling down:** fallback sampling and the ledger are unavailable, so requests that need them fail;
@@ -2379,7 +2379,8 @@ SERVERS
   kbi server show <server> [--effective]  rendered unit; --effective: merged properties and drop-ins
   kbi server start|stop|restart <server>  systemctl, as root
   kbi server reset <server> [--agent <user>]
-                                        systemctl reset-failed on socket and service;
+                                        systemctl reset-failed on socket and service,
+                                        then start the socket;
                                         --agent for per-agent servers such as core-fs
   kbi server logs <server> [-f]
   kbi server auth <server>              discovery, consent, seed credential, auth_hosts

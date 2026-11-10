@@ -1,9 +1,11 @@
 //! `kbi server reset <server> [--agent <user>]`: clear a server's failed
 //! units, so systemd starts it again on the next connection (ADR-0017 d11).
 //!
-//! Runs as root and calls `systemctl reset-failed` on the server's socket and
-//! service. The kernel names this command in its error when a server has hit
-//! its start limit.
+//! Runs as root: `systemctl reset-failed` on the server's socket and
+//! service, then `systemctl start` on the socket. A socket-activated server
+//! that hits its start limit leaves its socket failed and not listening, so
+//! clearing the failure alone would not make it reachable again. The kernel
+//! names this command in its error when a server has hit its start limit.
 
 use std::process::{Command, ExitCode};
 
@@ -45,24 +47,26 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("kbi server reset: must be run as root");
         return ExitCode::FAILURE;
     }
-    match Command::new("systemctl")
-        .arg("reset-failed")
-        .args(&units)
-        .status()
-    {
-        Ok(status) if status.success() => {
-            println!("reset {}", units.join(" "));
-            ExitCode::SUCCESS
-        }
-        Ok(status) => {
-            eprintln!("kbi server reset: systemctl exited with {status}");
-            ExitCode::FAILURE
-        }
-        Err(e) => {
-            eprintln!("kbi server reset: cannot run systemctl: {e}");
-            ExitCode::FAILURE
+    let socket = &units[0];
+    let steps: [(&str, &[String]); 2] = [
+        ("reset-failed", &units[..]),
+        ("start", std::slice::from_ref(socket)),
+    ];
+    for (verb, targets) in steps {
+        match Command::new("systemctl").arg(verb).args(targets).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("kbi server reset: systemctl {verb} exited with {status}");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("kbi server reset: cannot run systemctl: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    println!("reset {}; started {socket}", units.join(" "));
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
