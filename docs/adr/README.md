@@ -7,7 +7,7 @@ This directory holds KBI's architecture decision records (ADRs) and the register
 1. **`kbi-decision-register.md` decides what is in force.** It lists the current form of every decision by topic, citing its source as `ADR-number dN`. Its section 25 lists superseded and rejected decisions that must not be carried forward.
 2. **The ADRs record why.** Read an ADR for its context, reasoning and alternatives. Do not read it as a statement of current behaviour unless the register agrees. An ADR's `Amended by:` and `Superseded in part by:` header lines name the later ADRs that changed it. Check them before relying on any decision in it.
 3. **`../architecture.md` (Revision 3) is the synthesis**, consistent with the register. Where the two disagree, the register is right and the architecture document needs fixing.
-4. **`../plans/phase-N-plan.md`** is the working document for a phase. It is drawn from the register before coding starts, and is what implementation follows.
+4. **`../plans/phase-N-plan.md`** is the working document for a phase. It is drawn from the register before coding starts, and is what implementation follows. `../plans/README.md` sets out how phases are planned, built and reported.
 
 ## Files
 

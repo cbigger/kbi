@@ -33,10 +33,15 @@ The router compares the account's new permissions with the old ones:
 - **Telling agents.** Any change sends `tools`, `prompts` and `resources` `list_changed` to the account's initialized connections. KBI instructions stay as sent at `initialize`; `list_namespace_tools` without arguments shows the current namespaces (ADR-0019 d7).
 - **Audit.** A `permissions-changed` record names the account, the servers gained and lost, and the change in exec.
 
-### 3. Removed accounts and failed lookups
+### 3. Removed accounts, failed lookups and lookup timeouts
 
 - **Removed.** An account that had a passwd entry and no longer has one has been removed. All its connections are closed, with an audit record (ADR-0009 d12).
 - **A failed lookup** during a refresh keeps the account's current permissions, is audited, and is retried on the next cycle. At connect, a failed lookup still refuses the connection (Phase 1).
+- **Lookup timeout.** Every lookup, at connect and on refresh, has a timeout of 10 seconds in the driver. When it expires, the lookup is reported as failed:
+  - at connect, the connection is refused (fail closed);
+  - on refresh, the current permissions are kept and the lookup is retried on the next cycle.
+
+  A hung NSS backend therefore cannot leave a connection waiting forever, or an account unrefreshed for good (section 1 decision 7).
 
 ### 4. Live-host checks
 
@@ -61,7 +66,7 @@ The router compares the account's new permissions with the old ones:
 
 1. Account refresh: the refresh output and input, the timer, and the driver's lookup.
 2. Applying changes: the diff, closing lost sessions, cancelling gated calls, the username change, `list_changed`, audit.
-3. Removed accounts and failed lookups.
+3. Removed accounts, failed lookups and the lookup timeout.
 4. `scripts/live/common.py` and `phase3.py`, with the README.
 
 CI stays green at every commit. Commits 1 to 3 are router and driver tests; commit 4 adds the live checks.
@@ -80,4 +85,4 @@ Choices not specified above, recorded as each section is done. Those that shape 
    - the `RefreshPermissions { uid }` output, the `PermissionsRefreshed { uid, result }` input and the `PermissionRefresh` timer;
    - the interval is `RouterSettings::permission_refresh`, from `[permissions] policy_cache_ttl_secs`.
 6. **The driver** reuses the connect-time lookup, `permissions::resolve`, on a blocking thread. A lookup task that panics is reported as a failed lookup.
-7. **Open for Section 3:** lookups have no timeout. A lookup that never returns, for example on a hung NSS backend, leaves that account unrefreshed for good, because of decision 3. The same applies at connect: the connection stays waiting until its held-message limit closes it. Proposal: the driver gives every lookup, at connect and on refresh, a timeout of 10 seconds, after which it reports a failed lookup.
+7. **Lookups have no timeout yet.** A lookup that never returns, for example on a hung NSS backend, would leave that account unrefreshed for good, because of decision 3, and a connection waiting at connect. Root agreed to a 10-second timeout in the driver for every lookup, now part of section 3.
