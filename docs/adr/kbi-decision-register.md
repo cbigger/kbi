@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0025, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0026, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -24,7 +24,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | One message router (the kernel) plus three single-purpose helpers that are not MCP servers: kbi-apply, kbi-shim and kbi-egress. | 0006 d1 |
 | The `kbi` CLI includes `kbi connect`, a stdio bridge for MCP clients. | 0014 d1 |
 | System servers: policy, registry, sampling and agent-gateway (shared), and core-fs (one instance per agent). | 0003 d1, 0017 d7 |
-| Shared crates: `kbi-names` (server-name grammar, shipped-name list, username check), `kbi-manifest` (one manifest definition, replacing the duplicated structs), and the KBI server helper crate (sd_listen_fds, multiple sessions, correlation echo). | 0011 d13; kernel-defect review (manifest crate); 0007 d2 and d11 |
+| Shared crates: `kbi-names` (server-name grammar, shipped-name list, username check, derived socket paths and unit names), `kbi-manifest` (one manifest definition, replacing the duplicated structs), `kbi-tiers` (one tiers.yaml definition, for the kernel, agent-gateway and the CLI), and the KBI server helper crate `kbi-server` (sd_listen_fds, multiple sessions, correlation echo). | 0011 d13; kernel-defect review (manifest crate); 0007 d2 and d11; Phase 1 (kbi-tiers) |
+| There is no development or non-systemd running mode. The kernel takes its sockets from systemd and uses the fixed `/run/kbi` layout; `kbi connect` has no socket override. Only the test suite runs the driver on temporary paths, through its parameters. | 0026 d4 |
 
 ## 3. Server transport contract
 
@@ -67,7 +68,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | One server instance per package. Installing a package again under another name (`--as`) is not supported. | 0011 d5 |
 | Tool and prompt wire names are `<server>__<name>`. A name that is valid and fits the budget passes through unchanged. Any other name is mapped: invalid characters become `_`, `_<first 6 hex of SHA-256 of the original name>` is appended, and the result is truncated to fit. The mapping depends only on the server and original name. | 0013 d1 to d4 |
 | A mapped-name collision gets a 12-character hash and is reported. No tool is excluded. | 0013 d5 |
-| The original name is exposed in `_meta` as `dev.kbi/originalName` and in `list_namespace_tools`. The install review shows mapped names. | 0013 d6 and d7 |
+| The original name of a mapped tool or prompt is exposed in its `_meta` as `dev.kbi/originalName`. `list_namespace_tools` gives the original name of every tool. The install review shows mapped names. | 0013 d6 and d7, 0026 d3 |
 | `max_wire_name` defaults to 64; the minimum is 34, so the collision fallback always fits. | 0013 d8, 0022 d8 |
 | The routing table is authoritative. Splitting on the first `__` is used only as a fallback. | 0013 d10 |
 | The default separator is `__` (validated). | 0004 d6, 0018 d11 |
@@ -90,7 +91,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Connection loss is handled per session: that session's requests and relays fail. Reconnection with backoff happens only when that agent next needs the server. | 0007 d7 |
 | Backoff starts at 1 s and doubles to a 30 s cap. Idle timeout is 300 s. | 0001 d6 and d7 (proposals, kept) |
 | Control sessions are kernel-only, advertise no client capabilities, are used for listings and health, are available for any server, are opened when needed, are idle-released, and do not count toward the cap. | 0007 d8 as amended by 0015 d9 and 0017 d8 |
-| Listings are server-wide, and servers must not vary them by session. A `list_changed` on any session triggers one refresh. | 0007 d9 |
+| Listings are server-wide, and servers must not vary them by session. They are fetched over the session of the agent that needs them, for every server; a `list_changed` on any session triggers one refresh, over that session. Control sessions are used only where no agent session exists (the install-time cache fill). | 0007 d9, 0026 d2 |
 | Every server is lazy and socket-activated, including the system servers. No system server is required for boot. The kernel signals `READY=1` once its own sockets are open and its state is loaded. | 0017 d7 |
 
 ## 7. Capabilities
@@ -147,7 +148,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Every security decision is audited to the journal in order. The audit queue is the only place the router waits. | 0017 d5 |
 | Router logic is tested deterministically. | 0017 d6 |
 | When a system server is down, the kernel degrades: without agent-gateway it uses default tiers and plain KBI instructions; without sampling, or with no sampling provider configured, fallback is unavailable; without policy or registry, install operations fail. | 0017 d9, 0019 d10, 0021 d7 |
-| On a failed connection, the kernel reads the unit state from systemd over D-Bus (read-only) and returns an error that names the cause. `kbi server reset` runs `reset-failed`. | 0017 d10 and d11 |
+| On a failed connection, the kernel reads the unit state from systemd over D-Bus (read-only) and returns an error that names the cause. `kbi server reset` runs `reset-failed` on the socket and service, then starts the socket, which a start-limit failure leaves stopped. | 0017 d10 and d11, 0026 d1 |
 | The kernel has no polkit grant and never controls units. | 0012 d13 |
 
 ## 11. Protocol conformance
@@ -374,6 +375,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Per-agent instancing as shipped-only or tied to Ring 0 (ADR-0020).
 - Userdb as the preferred account back end, and nss-systemd alone as the detection rule (ADR-0022).
 - A minimum wire budget of 32 (ADR-0022).
+- `kbi server reset` as `reset-failed` alone; control sessions for Ring 0 listings; `dev.kbi/originalName` on every name; the `--run-dir` and `KBI_RUN_DIR` development flags (ADR-0026).
 - Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
@@ -421,6 +423,36 @@ These are implementation-level details needed to write consistent units and exam
     - agent-gateway exposes no tools beyond the profile request the kernel makes, and `group_resolve.rs` is dropped, since the kernel supplies permitted servers.
 15. In proxied mode, the core-fs drop-in also carries `Requires=` and `After=` on `kbi-agent-egress@<user>.socket`, mirroring the server units.
 16. Unit comments say "GENERATED BY kbi-apply", replacing "GENERATED BY kbi-policy, APPLIED BY kbi-apply".
+
+Filled in while implementing Phases 1 and 2. They shape later phases but change no decision:
+
+17. **Hidden tools and prompts** are answered as unknown (-32602). The denial is audited with its reason.
+18. **Meta-tool errors.** An unknown or forbidden namespace is an `isError` result, worded identically in both cases. An unreachable server is the same -32603 error a `tools/call` gets.
+19. **Namespaces.** An agent's namespaces are its permitted servers with no Tier 1 placement. `list_namespace_tools` with a namespace works for any permitted server.
+20. **Listings:**
+    - a listing whose capability a server does not advertise is empty and is not requested;
+    - an empty `nextCursor` ends a listing.
+21. **Embedded resources** carry `dev.kbi/originalUri` on the inner `resource` object, next to the URI it describes.
+22. **Accounts:**
+    - a peer UID with no passwd entry has no username and no groups, so it cannot use core-fs;
+    - a failed group lookup refuses the connection rather than granting nothing silently.
+23. **Session lifecycle:**
+    - a cancelled request does not keep a session from idling, because the server owes it no reply;
+    - per-agent servers are not capped;
+    - backoff is per (account, server). While cooling, requests fail at once with the last reason;
+    - a ready session that ends, and a wait for a slot that times out, do not cool down;
+    - the cap of a shared server comes from its catalog entry: the approval's `max_sessions`, or its ring's default.
+24. **Listing cache:**
+    - one JSON document per server, format version 1, written atomically and in order;
+    - a cached listing is trusted until the server is next reached, then refetched;
+    - an uninstalled server's cache is deleted;
+    - mapping issues are audited when listings are fetched live, not when the cache is loaded.
+25. **Logging:**
+    - a connection that never set a level receives no server log messages;
+    - each session is sent the most verbose level of its account's connections, and only if its server advertises `logging`;
+    - every server log message is journaled under target `kbi::server`.
+26. **Failure diagnosis** runs on connect failures. It uses systemd's `LoadUnit`, which needs no privilege, and gives up after 2 seconds. A server that dies before finishing `initialize` is reported as a closed session; its socket's failure is diagnosed on the next attempt.
+27. **Server cancellations:** `notifications/cancelled` from a server is dropped and audited until servers can send requests to the kernel (Phase 11).
 
 ## 27. Inconsistencies noticed while compiling (resolved)
 

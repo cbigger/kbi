@@ -25,6 +25,9 @@ scripts/lint-units.sh
 step "systemd-analyze verify"
 scripts/verify-units.sh
 
+step "ADR amendment headers"
+python3 scripts/check-adr-headers.py
+
 step "live-host scripts compile"
 python3 -m py_compile scripts/live/*.py
 

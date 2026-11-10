@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0025 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0026 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -25,6 +25,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
 - **No per-tool permissions.** `tier1_gated` is removed from `tiers.yaml`. The compiled-in exec gate is the only tool-level gate (ADR-0023; 8).
 - **systemd-resolved is required.** Egress proxies resolve names only through its stub at `127.0.0.53`. Platform install checks for it and refuses without it (ADR-0024; 3.7, 3.8, Appendix A).
+- **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Phase plan after Phase 1.** Phase 1 built much of the later kernel work. Phase 3's control socket moves to Phase 4, platform install gets a home in Phase 4, Phase 10 is merged into Phases 2 and 11, and Phase 6 shrinks to the agent-gateway server (ADR-0025; 15).
 
 ---
@@ -121,8 +122,10 @@ kbi/
 │   └── file-ownership.json             # the ownership table (10.3), used by kbi doctor and CI
 │
 ├── crates/                             # shared libraries
-│   ├── kbi-names/                      # server-name grammar, shipped names, username check
+│   ├── kbi-names/                      # server-name grammar, shipped names, username check,
+│   │                                   #   wire names, kbi:// URIs, socket paths, unit names
 │   ├── kbi-manifest/                   # single manifest definition (policy, registry, CLI)
+│   ├── kbi-tiers/                      # single tiers.yaml definition (kernel, agent-gateway, CLI)
 │   └── kbi-server/                     # server helper: sd_listen_fds, many sessions,
 │                                       #   automatic dev.kbi/relatedRequestId echo
 │
@@ -130,65 +133,45 @@ kbi/
 │   ║  KERNEL: the MCP message router              ║
 │   ╚══════════════════════════════════════════════╝
 │
-├── kernel/
+├── kernel/                             # a library (router, driver) and the kbi-kernel binary
 │   ├── Cargo.toml
+│   ├── tests/driver.rs                 # the driver over real sockets on temporary paths
 │   └── src/
-│       ├── main.rs                     # sockets from sd_listen_fds, sd_notify, start router and I/O
+│       ├── main.rs                     # config, sockets from sd_listen_fds, READY=1, run the driver
+│       ├── lib.rs
 │       ├── config.rs                   # /etc/kbi/kernel.toml; unknown keys warn
 │       │
-│       ├── io/                         # per-connection tasks; no kernel state here
-│       │   ├── listener.rs             # accept agent and control connections
-│       │   ├── connector.rs            # open server sessions on request from the router
-│       │   ├── reader.rs               # newline framing, max_message_bytes, parse, to inbox
-│       │   └── writer.rs               # bounded queue to socket
+│       ├── driver/                     # all I/O around the router (ADR-0017 d1 to d5)
+│       │   ├── mod.rs                  # router task, inbox, connections, timers, audit queue,
+│       │   │                           #   unit diagnosis on connect failures
+│       │   ├── framing.rs              # newline framing, max_message_bytes, writer queues
+│       │   ├── cache.rs                # listing cache files: load at startup, ordered atomic writes
+│       │   └── startup.rs              # shipped catalog, tiers.yaml with fallback
 │       │
-│       ├── jsonrpc/
-│       │   ├── parser.rs
-│       │   ├── types.rs                # Request, Response (optional id), Notification, Error
-│       │   └── serializer.rs
+│       ├── router/                     # the I/O-free state machine: owns all state
+│       │   ├── mod.rs                  # Router::handle(Input) -> Vec<Output>
+│       │   ├── types.rs                # inputs, outputs, identifiers, catalog, audit events
+│       │   ├── agent.rs                # agent connections and the agent-side handshake
+│       │   ├── session.rs              # server sessions and the server-side handshake
+│       │   ├── lifecycle.rs            # idle release, session cap, reconnect backoff
+│       │   ├── requests.rs             # routing, ID rewriting, cancellation, progress
+│       │   ├── listings.rs             # paged fetches, refresh, list_changed fan-out
+│       │   ├── table.rs                # wire-name mapping and the routing table
+│       │   ├── cache.rs                # listing cache documents
+│       │   ├── discovery.rs            # aggregated listings and the meta-tools
+│       │   ├── instructions.rs         # fallback KBI instructions, untrusted text
+│       │   ├── resources.rs            # resources, prompts, completion, subscriptions
+│       │   ├── rewrite.rs              # kbi:// URIs in results
+│       │   ├── logging.rs              # MCP logging
+│       │   ├── errors.rs
+│       │   └── tests.rs                # deterministic router tests (ADR-0017 d6)
 │       │
-│       ├── mcp/
-│       │   ├── handshake.rs            # both sides; server revision recorded or session closed
-│       │   ├── capabilities.rs         # per-session capabilities; only implemented ones
-│       │   └── protocol.rs
-│       │
-│       ├── router/                     # the single router task: owns all state
-│       │   ├── mod.rs                  # inbox loop, dispatch by message class
-│       │   ├── state.rs                # all kernel state
-│       │   ├── sessions.rs             # (agent, server) sessions, control sessions, caps, state machine
-│       │   ├── table.rs                # routing table, listing cache, wire-name map
-│       │   ├── names.rs                # wire-name mapping, kbi:// URI rewriting (uses kbi-names)
-│       │   ├── id_map.rs               # ID rewriting with session and agent ownership
-│       │   ├── aggregator.rs           # per-agent tools/resources/prompts listings, pagination
-│       │   ├── meta_tools.rs           # list_namespace_tools (optional namespace), read_skill
-│       │   └── profile.rs              # agent profile from agent-gateway, fallback assembly
-│       │
-│       ├── relay/
-│       │   ├── attribution.rs          # related-task, relatedRequestId, single in-flight
-│       │   ├── sampling.rs             # profile checks, tool_use policy, fallback
-│       │   ├── elicitation.rs
-│       │   ├── roots.rs
-│       │   ├── budget.rs               # keyed by agent identity and server
-│       │   └── profiles.rs             # sampling/elicitation profiles, live reload
-│       │
-│       ├── notifications/
-│       │   ├── list_changed.rs         # refresh listings, fan out
-│       │   ├── progress.rs             # session-owned tokens only
-│       │   ├── resources.rs            # per-session subscriptions
-│       │   ├── logging.rs              # per-session logging, journald
-│       │   └── cancelled.rs            # including relayed requests
-│       │
-│       ├── permissions/
-│       │   ├── peercred.rs             # SO_PEERCRED
-│       │   ├── groups.rs               # NSS group lookup (runs outside the router)
-│       │   ├── gate.rs                 # tiers and the compiled-in exec gate
-│       │   └── control.rs              # kbi-apply notifications, revocation
-│       │
-│       ├── systemd/
-│       │   ├── notify.rs               # READY=1, watchdog
-│       │   ├── audit.rs                # ordered audit stream to journald
-│       │   └── unit_state.rs           # read-only unit state queries for failure reporting
-│       │
+│       ├── jsonrpc/                    # parser, types (optional response id), serializer
+│       ├── mcp/protocol.rs             # method and notification names
+│       ├── permissions/                # SO_PEERCRED, NSS lookup off the router, grants
+│       ├── systemd/                    # READY=1 and watchdog, journald, read-only unit state
+│       ├── sampling/                   # profile, content checks, budgets: parked for Phase 11
+│       ├── elicitation/                # placeholder (Phase 11)
 │       └── tasks/                      # deferred; not advertised (ADR-0018 d3)
 │
 │   ╔══════════════════════════════════════════╗
@@ -232,13 +215,12 @@ kbi/
 │   │       └── skill.md
 │   │
 │   └── core-fs/                        # one instance per agent, runs as the agent's account
+│       ├── tests/session.rs
 │       └── src/
-│           ├── main.rs
-│           ├── tools.rs                # read_file, list_directory, search_files, grep,
-│           │                           #   write_file, execute_command
-│           ├── exec.rs                 # command lifecycle; terminate on exec revocation
-│           ├── relay.rs                # loopback relay to the agent egress socket (proxied mode)
-│           ├── selfcheck.rs            # expected UID, no inherited privilege
+│           ├── main.rs                 # listening socket from systemd; exits when idle
+│           ├── lib.rs                  # read_file, list_directory, SKILL.md (Phase 2);
+│           │                           #   search_files, grep, write_file, execute_command,
+│           │                           #   command lifecycle, proxied relay (Phase 5)
 │           └── skill.md
 │
 │   ╔══════════════════════════════════════════════════════════╗
@@ -313,25 +295,21 @@ kbi/
 │   ├── sysusers.d/kbi.conf             # platform accounts (3.10)
 │   └── ring-defaults/ring{0,1,2}.yaml  # non-floor defaults read by policy
 │
-├── cli/
+├── cli/                                # the kbi command; each phase adds its commands
+│   ├── tests/end_to_end.rs             # client, bridge, kernel and servers in process
 │   └── src/
 │       ├── main.rs
 │       ├── connect.rs                  # kbi connect
-│       ├── install.rs                  # install and update flows
-│       ├── uninstall.rs
-│       ├── agent.rs
-│       ├── server.rs                   # list/status/show/start/stop/restart/reset/logs/auth
-│       ├── tier.rs
-│       ├── sampling.rs
-│       ├── status.rs
-│       ├── doctor.rs
-│       ├── audit.rs
-│       └── shell.rs
+│       └── server.rs                   # kbi server reset (Phase 2); more server commands later
 │
-└── tests/
-    ├── router/                         # deterministic router tests (ADR-0017 d6)
-    ├── integration/                    # live systemd: end-to-end, lifecycle, transports, apply
-    ├── unit/
+├── scripts/
+│   ├── ci.sh                           # fmt, build, clippy, tests, unit checks, ADR headers
+│   ├── lint-units.sh, verify-units.sh  # unit lint and systemd-analyze verify
+│   ├── check-adr-headers.py            # every amended ADR says so (docs/adr/README.md)
+│   ├── spikes/                         # systemd behaviour checks (Appendix A)
+│   └── live/                           # live-host checks of a phase, in a disposable VM
+│
+└── tests/                              # shared fixtures; tests live with their crates
     └── fixtures/
         ├── manifests/
         ├── messages/
@@ -2461,6 +2439,8 @@ Tested with deterministic router tests and hand-crafted socket peers.
 
 Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/call` on the server, on a live host. Live-host checks in a VM are verification, expected before the MVP.
 
+**Implemented**, with core-fs (read tools only) as the first server. Control sessions moved to Phase 7. The live checks are `scripts/live/phase2.py`; their results are recorded in `scripts/live/README.md`.
+
 ### Phase 3: Identity and Permissions
 Peer credentials, the NSS lookup, root agents, same-UID access and several connections per agent were built in Phase 1. What remains needs no kbi-apply (ADR-0025):
 - Periodic re-resolution of connected agents' permissions every `policy_cache_ttl_secs`.
@@ -2685,5 +2665,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0023 | Remove `tier1_gated` from tiers.yaml |
 | 0024 | systemd-resolved is a platform requirement |
 | 0025 | The phase plan after Phase 1 |
+| 0026 | Decisions made while implementing Phases 1 and 2 |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0025 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0026 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

@@ -1,7 +1,7 @@
 # Phase 1 Plan: Kernel Core
 
 Date: 2026-11-08
-Status: Draft for review
+Status: Implemented. Decision 4 was replaced by ADR-0026 d4
 References: architecture.md section 15 (Phase 1); ADR-0007, ADR-0013, ADR-0017, ADR-0018, ADR-0019
 
 ## Goal

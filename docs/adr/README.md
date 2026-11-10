@@ -20,7 +20,7 @@ This directory holds KBI's architecture decision records (ADRs) and the register
 
 - **ADR text is never edited.** A changed decision gets a new ADR that names what it amends or supersedes in its own `Amends:` or `Supersedes:` header.
 - **The same commit also:**
-  - adds an `Amended by:` or `Superseded in part by:` line, with the decision numbers, to the header of every ADR it changes. This header metadata is the only edit an existing ADR receives;
+  - adds an `Amended by:` or `Superseded in part by:` line, with the decision numbers, to the header of every ADR it changes. This header metadata is the only edit an existing ADR receives. `scripts/check-adr-headers.py`, run in CI, fails if one is missing;
   - updates the register: the current form in its topic section, and the old form in section 25;
   - updates `architecture.md` wherever it states the old decision, and adds the new ADR to Appendix B.
 - **A decision made while implementing a phase** that changes an ADR's decision gets an ADR too, however small. A detail that fills a gap without changing any decision goes in the phase plan, and in register section 26 if it shapes later phases.

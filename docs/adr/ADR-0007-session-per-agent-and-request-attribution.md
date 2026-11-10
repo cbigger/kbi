@@ -3,7 +3,7 @@
 Date: 2026-10-20
 Status: Proposed
 Superseded in part by: ADR-0017 (d8)
-Amended by: ADR-0013 (d21); ADR-0014 (d10, d21, d22); ADR-0015 (d8, d9); ADR-0017 (d6, d7); ADR-0018 (d11)
+Amended by: ADR-0013 (d21); ADR-0014 (d10, d21, d22); ADR-0015 (d8, d9); ADR-0017 (d6, d7); ADR-0018 (d11); ADR-0026 (d9)
 Supersedes: ADR-0001 decision 2 ("accepts one connection at a time") and the "Accept=yes" alternative rationale; ADR-0001 decisions 6 and 7 where they speak of "the connection" for a server
 Amends: ADR-0003 decision 6 (routing table keying), ADR-0005 decisions 3 to 5 (shim session handling), architecture.md Revision 2 sections 5, 6, 10.1 and 11
 Source: audit finding A1 (kbi-audit-2026-10-20.md), with related findings on relay response handling, progress spoofing, and budget keying

@@ -1,7 +1,7 @@
 # Phase 2 Plan: First End-to-End Path
 
 Date: 2026-11-09
-Status: Draft for review
+Status: Implemented; live-host run pending (scripts/live/README.md)
 References: architecture.md section 15 (Phase 2) and sections 12.2 to 12.5; ADR-0007 d5 to d7, ADR-0015 d2 to d5, ADR-0017 d7 to d11, ADR-0025
 
 ## Goal

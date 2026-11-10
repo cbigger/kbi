@@ -2,7 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
-Amended by: ADR-0019 (d9); ADR-0021 (d9)
+Amended by: ADR-0019 (d9); ADR-0021 (d9); ADR-0026 (d11)
 Supersedes: The boot sequence in architecture.md Revision 2 section 10 (eager system servers, steps 3 to 8, and boot failure when any system server fails); ADR-0006 decision 3 (eager system servers); ADR-0007 decision 8 (control sessions opened at boot); the `Arc<Mutex<Kernel>>` state model in `kernel/src/main.rs`
 Amends: ADR-0003 decision 7, ADR-0007 decisions 6 and 7, Revision 2 sections 3.2 (kernel unit), 10.1, 11 and 13 (Phase 1)
 Source: audit findings D3, D5 and D6, and the malformed-line defect in Part 1.3 (kbi-audit-2026-10-20.md)
