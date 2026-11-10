@@ -37,6 +37,24 @@ pub fn core_fs_unit_instance(user: &str) -> String {
     format!("kbi-core-fs@{user}")
 }
 
+/// `kbi-<name>`: the unit base name of a shipped system server.
+pub fn system_unit(server: &str) -> String {
+    format!("kbi-{server}")
+}
+
+/// The unit base name (without `.socket` or `.service`) that runs `server`,
+/// for `user`'s instance where the server is per agent. `None` for core-fs
+/// without a user, because every agent has its own.
+pub fn server_unit(server: &str, user: Option<&str>) -> Option<String> {
+    match (server, user) {
+        ("core-fs", Some(user)) => Some(core_fs_unit_instance(user)),
+        ("core-fs", None) => None,
+        (s, _) if crate::is_shipped_server_name(s) => Some(system_unit(s)),
+        (s, Some(user)) => Some(per_agent_unit_instance(s, user)),
+        (s, None) => Some(installed_unit(s)),
+    }
+}
+
 /// Socket of a system server: `/run/kbi/system/<name>.sock`.
 pub fn system_server_socket(server: &str) -> PathBuf {
     PathBuf::from(format!("{RUN_DIR}/system/{server}.sock"))
@@ -121,6 +139,31 @@ mod tests {
         assert_eq!(
             agent_egress_socket("claude"),
             PathBuf::from("/run/kbi/egress/agents/claude.sock")
+        );
+    }
+
+    #[test]
+    fn unit_names_follow_the_server_kind() {
+        assert_eq!(
+            server_unit("core-fs", Some("alice")).as_deref(),
+            Some("kbi-core-fs@alice")
+        );
+        assert_eq!(server_unit("core-fs", None), None);
+        assert_eq!(
+            server_unit("agent-gw", None).as_deref(),
+            Some("kbi-agent-gw")
+        );
+        assert_eq!(
+            server_unit("policy", Some("alice")).as_deref(),
+            Some("kbi-policy")
+        );
+        assert_eq!(
+            server_unit("postgres", None).as_deref(),
+            Some("kbi-mcp-postgres")
+        );
+        assert_eq!(
+            server_unit("notes", Some("alice")).as_deref(),
+            Some("kbi-mcp-notes@alice")
         );
     }
 }

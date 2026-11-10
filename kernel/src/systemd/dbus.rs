@@ -1,5 +1,12 @@
-use anyhow::{Context, Result};
-use tracing::{debug, info};
+//! Read-only unit state over D-Bus, for failure reporting (ADR-0017 d10).
+//!
+//! The kernel never controls units (ADR-0012 d13): it only reads the state of
+//! a server's socket and service, unprivileged, to say why a connection
+//! failed. Changing that state is root's job, with `kbi server reset`.
+
+use std::time::Duration;
+
+use tokio::sync::OnceCell;
 use zbus::zvariant::OwnedObjectPath;
 use zbus::Connection;
 
@@ -7,223 +14,167 @@ const SYSTEMD_DEST: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const MANAGER_IFACE: &str = "org.freedesktop.systemd1.Manager";
 const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
+const SOCKET_IFACE: &str = "org.freedesktop.systemd1.Socket";
+const SERVICE_IFACE: &str = "org.freedesktop.systemd1.Service";
 const PROPS_IFACE: &str = "org.freedesktop.DBus.Properties";
 
-/// One entry of the manager's ListUnits reply: (name, description, load_state,
-/// active_state, sub_state, following, unit_path, job_id, job_type, job_path).
-type ListUnitsEntry = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    OwnedObjectPath,
-    u32,
-    String,
-    OwnedObjectPath,
-);
+/// How long a diagnosis may take before the failure is reported without it.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Summary info for a systemd unit.
-#[derive(Debug, Clone)]
-pub struct UnitInfo {
-    pub name: String,
-    pub active_state: String,
-    pub sub_state: String,
+/// What systemd says about a unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitState {
+    /// `loaded`, `not-found`, …
+    pub load: String,
+    /// `active`, `inactive`, `failed`, …
+    pub active: String,
+    pub sub: String,
+    /// The socket's or service's `Result`: `success`, `start-limit-hit`, …
+    pub result: String,
 }
 
-/// Client for managing systemd units over D-Bus.
-pub struct SystemdClient {
-    connection: Connection,
-    unit_prefix: String,
+/// The system bus, connected once. `None` if it is unavailable.
+async fn system_bus() -> Option<&'static Connection> {
+    static BUS: OnceCell<Option<Connection>> = OnceCell::const_new();
+    BUS.get_or_init(|| async { Connection::system().await.ok() })
+        .await
+        .as_ref()
 }
 
-impl SystemdClient {
-    /// Connect to the system D-Bus.
-    pub async fn connect(unit_prefix: &str) -> Result<Self> {
-        let connection = Connection::system()
+async fn property(
+    conn: &Connection,
+    path: &OwnedObjectPath,
+    iface: &str,
+    name: &str,
+) -> Option<String> {
+    let proxy = zbus::Proxy::new(conn, SYSTEMD_DEST, path.as_str(), PROPS_IFACE)
+        .await
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = proxy.call("Get", &(iface, name)).await.ok()?;
+    value.try_into().ok()
+}
+
+/// The state of `unit`, which must end in `.socket` or `.service`.
+/// `LoadUnit` is used rather than `GetUnit`, so a unit that is installed but
+/// not loaded reports `loaded`/`inactive`, and a missing one `not-found`.
+async fn unit_state(conn: &Connection, unit: &str) -> Option<UnitState> {
+    let manager = zbus::Proxy::new(conn, SYSTEMD_DEST, SYSTEMD_PATH, MANAGER_IFACE)
+        .await
+        .ok()?;
+    let path: OwnedObjectPath = manager.call("LoadUnit", &(unit,)).await.ok()?;
+    let kind_iface = if unit.ends_with(".socket") {
+        SOCKET_IFACE
+    } else {
+        SERVICE_IFACE
+    };
+    Some(UnitState {
+        load: property(conn, &path, UNIT_IFACE, "LoadState").await?,
+        active: property(conn, &path, UNIT_IFACE, "ActiveState").await?,
+        sub: property(conn, &path, UNIT_IFACE, "SubState").await?,
+        result: property(conn, &path, kind_iface, "Result")
             .await
-            .context("failed to connect to system D-Bus")?;
+            .unwrap_or_default(),
+    })
+}
 
-        info!("connected to system D-Bus");
+/// The states of `<base>.socket` and `<base>.service`, within
+/// [`QUERY_TIMEOUT`]. `None` if systemd cannot be asked.
+pub async fn server_units(base: &str) -> Option<(UnitState, UnitState)> {
+    let query = async {
+        let bus = system_bus().await?;
+        let socket = unit_state(bus, &format!("{base}.socket")).await?;
+        let service = unit_state(bus, &format!("{base}.service")).await?;
+        Some((socket, service))
+    };
+    tokio::time::timeout(QUERY_TIMEOUT, query)
+        .await
+        .ok()
+        .flatten()
+}
 
-        Ok(Self {
-            connection,
-            unit_prefix: unit_prefix.to_string(),
-        })
+/// Why a server whose units are `<base>.socket` and `<base>.service` could
+/// not be reached, from their states. `reset` is the command that clears a
+/// failed state. `None` when the units look healthy.
+pub fn diagnose(
+    base: &str,
+    socket: &UnitState,
+    service: &UnitState,
+    reset: &str,
+) -> Option<String> {
+    let limit = |r: &str| r.contains("start-limit") || r.contains("trigger-limit");
+    if socket.load == "not-found" {
+        return Some(format!("{base}.socket is not installed"));
     }
-
-    /// Get a reference to the underlying zbus connection (for event subscription).
-    pub fn connection(&self) -> &Connection {
-        &self.connection
+    if socket.active == "failed" || service.active == "failed" {
+        let cause = if limit(&socket.result) || limit(&service.result) {
+            "start limit reached".to_string()
+        } else if service.active == "failed" {
+            format!("{base}.service failed ({})", service.result)
+        } else {
+            format!("{base}.socket failed ({})", socket.result)
+        };
+        return Some(format!("{cause}; run \"{reset}\""));
     }
-
-    /// Get the configured unit prefix.
-    pub fn unit_prefix(&self) -> &str {
-        &self.unit_prefix
+    if socket.active != "active" {
+        return Some(format!("{base}.socket is not running ({})", socket.active));
     }
-
-    /// Start a systemd unit.
-    pub async fn start_unit(&self, unit_name: &str) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        let _path: OwnedObjectPath = proxy
-            .call("StartUnit", &(unit_name, "replace"))
-            .await
-            .with_context(|| format!("failed to start unit: {unit_name}"))?;
-        debug!(unit = unit_name, "started unit");
-        Ok(())
-    }
-
-    /// Stop a systemd unit.
-    pub async fn stop_unit(&self, unit_name: &str) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        let _path: OwnedObjectPath = proxy
-            .call("StopUnit", &(unit_name, "replace"))
-            .await
-            .with_context(|| format!("failed to stop unit: {unit_name}"))?;
-        debug!(unit = unit_name, "stopped unit");
-        Ok(())
-    }
-
-    /// Restart a systemd unit.
-    pub async fn restart_unit(&self, unit_name: &str) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        let _path: OwnedObjectPath = proxy
-            .call("RestartUnit", &(unit_name, "replace"))
-            .await
-            .with_context(|| format!("failed to restart unit: {unit_name}"))?;
-        debug!(unit = unit_name, "restarted unit");
-        Ok(())
-    }
-
-    /// Enable a systemd unit for automatic startup.
-    pub async fn enable_unit(&self, unit_name: &str) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        let files: Vec<&str> = vec![unit_name];
-        let _result: (bool, Vec<(String, String, String)>) = proxy
-            .call("EnableUnitFiles", &(files, false, false))
-            .await
-            .with_context(|| format!("failed to enable unit: {unit_name}"))?;
-        debug!(unit = unit_name, "enabled unit");
-        Ok(())
-    }
-
-    /// Disable a systemd unit.
-    pub async fn disable_unit(&self, unit_name: &str) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        let files: Vec<&str> = vec![unit_name];
-        let _result: Vec<(String, String, String)> = proxy
-            .call("DisableUnitFiles", &(files, false))
-            .await
-            .with_context(|| format!("failed to disable unit: {unit_name}"))?;
-        debug!(unit = unit_name, "disabled unit");
-        Ok(())
-    }
-
-    /// Reload the systemd daemon configuration (after unit file changes).
-    pub async fn daemon_reload(&self) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        proxy
-            .call::<_, _, ()>("Reload", &())
-            .await
-            .context("failed to reload systemd daemon")?;
-        debug!("systemd daemon-reload complete");
-        Ok(())
-    }
-
-    /// Get the ActiveState of a unit ("active", "inactive", "failed", etc).
-    pub async fn get_unit_state(&self, unit_name: &str) -> Result<String> {
-        let unit_path = self.get_unit_path(unit_name).await?;
-
-        let proxy = zbus::Proxy::new(
-            &self.connection,
-            SYSTEMD_DEST,
-            unit_path.as_str(),
-            PROPS_IFACE,
-        )
-        .await?;
-
-        let state: zbus::zvariant::OwnedValue = proxy
-            .call("Get", &(UNIT_IFACE, "ActiveState"))
-            .await
-            .with_context(|| format!("failed to get state for unit: {unit_name}"))?;
-
-        let state_str: String = state
-            .try_into()
-            .context("failed to parse ActiveState as string")?;
-        Ok(state_str)
-    }
-
-    /// List all KBI-related units (matching the configured prefix).
-    pub async fn list_kbi_units(&self) -> Result<Vec<UnitInfo>> {
-        let proxy = self.manager_proxy().await?;
-
-        // ListUnits returns a complex tuple array.
-        // Each entry: (name, description, load_state, active_state, sub_state,
-        //              following, unit_path, job_id, job_type, job_path)
-        let units: Vec<ListUnitsEntry> = proxy
-            .call("ListUnits", &())
-            .await
-            .context("failed to list units")?;
-
-        let kbi_units = units
-            .into_iter()
-            .filter(|(name, ..)| name.starts_with(&self.unit_prefix) || name.starts_with("kbi-"))
-            .map(|(name, _, _, active_state, sub_state, ..)| UnitInfo {
-                name,
-                active_state,
-                sub_state,
-            })
-            .collect();
-
-        Ok(kbi_units)
-    }
-
-    /// Subscribe to systemd Manager signals.
-    ///
-    /// Must be called before using `events::subscribe_unit_changes` to receive
-    /// PropertiesChanged and other unit signals.
-    pub async fn subscribe(&self) -> Result<()> {
-        let proxy = self.manager_proxy().await?;
-        proxy
-            .call::<_, _, ()>("Subscribe", &())
-            .await
-            .context("failed to subscribe to systemd signals")?;
-        debug!("subscribed to systemd Manager signals");
-        Ok(())
-    }
-
-    /// Get the D-Bus object path for a unit by name.
-    async fn get_unit_path(&self, unit_name: &str) -> Result<OwnedObjectPath> {
-        let proxy = self.manager_proxy().await?;
-        let path: OwnedObjectPath = proxy
-            .call("GetUnit", &(unit_name,))
-            .await
-            .with_context(|| format!("failed to get unit path: {unit_name}"))?;
-        Ok(path)
-    }
-
-    /// Create a proxy for the systemd1 Manager interface.
-    async fn manager_proxy(&self) -> Result<zbus::Proxy<'_>> {
-        let proxy = zbus::Proxy::new(&self.connection, SYSTEMD_DEST, SYSTEMD_PATH, MANAGER_IFACE)
-            .await
-            .context("failed to create systemd Manager proxy")?;
-        Ok(proxy)
-    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn state(load: &str, active: &str, result: &str) -> UnitState {
+        UnitState {
+            load: load.into(),
+            active: active.into(),
+            sub: String::new(),
+            result: result.into(),
+        }
+    }
+
+    const RESET: &str = "kbi server reset postgres";
+
     #[test]
-    fn unit_info_construction() {
-        let info = UnitInfo {
-            name: "kbi-mcp-postgres.service".into(),
-            active_state: "active".into(),
-            sub_state: "running".into(),
-        };
-        assert_eq!(info.name, "kbi-mcp-postgres.service");
-        assert_eq!(info.active_state, "active");
+    fn causes_are_named_with_the_fix() {
+        let ok = state("loaded", "active", "success");
+        let idle = state("loaded", "inactive", "success");
+        let d = |sock: &UnitState, svc: &UnitState| diagnose("kbi-mcp-postgres", sock, svc, RESET);
+
+        assert_eq!(d(&ok, &idle), None, "healthy: socket-activated on demand");
+        assert_eq!(
+            d(&state("not-found", "inactive", ""), &idle).unwrap(),
+            "kbi-mcp-postgres.socket is not installed"
+        );
+        assert_eq!(
+            d(&state("loaded", "failed", "service-start-limit-hit"), &idle).unwrap(),
+            "start limit reached; run \"kbi server reset postgres\""
+        );
+        assert_eq!(
+            d(&ok, &state("loaded", "failed", "start-limit-hit")).unwrap(),
+            "start limit reached; run \"kbi server reset postgres\""
+        );
+        assert_eq!(
+            d(&ok, &state("loaded", "failed", "exit-code")).unwrap(),
+            "kbi-mcp-postgres.service failed (exit-code); run \"kbi server reset postgres\""
+        );
+        assert_eq!(
+            d(&idle, &idle).unwrap(),
+            "kbi-mcp-postgres.socket is not running (inactive)"
+        );
+    }
+
+    /// Reads real unit state from the host's systemd. Run by hand on a host
+    /// with systemd: `cargo test -p kbi-kernel -- --ignored reads_real`.
+    #[tokio::test]
+    #[ignore]
+    async fn reads_real_unit_state() {
+        let (socket, service) = server_units("dbus").await.expect("systemd answers");
+        assert_eq!(socket.load, "loaded");
+        assert_eq!(socket.active, "active");
+        assert_eq!(service.active, "active");
+        let (missing, _) = server_units("kbi-no-such-unit").await.unwrap();
+        assert_eq!(missing.load, "not-found");
     }
 }

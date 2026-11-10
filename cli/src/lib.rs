@@ -1,4 +1,5 @@
-//! The `kbi` command. In Phase 1 it has one subcommand, `kbi connect`
-//! (ADR-0014 d1 to d3); the administration commands arrive in later phases.
+//! The `kbi` command: `kbi connect` (ADR-0014 d1 to d3), and the
+//! administration commands as their phases add them.
 
 pub mod connect;
+pub mod server;

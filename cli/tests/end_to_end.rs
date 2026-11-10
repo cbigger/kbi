@@ -112,6 +112,7 @@ async fn a_client_reaches_a_server_through_kbi_connect_and_the_kernel() {
         writer_queue: 64,
         kernel_uid: uid,
         listing_cache: dir.path().join("listings"),
+        unit_diagnosis: false,
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };

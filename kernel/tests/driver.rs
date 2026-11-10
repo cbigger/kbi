@@ -106,6 +106,7 @@ async fn agent_to_core_fs_through_the_driver() {
         // The test runs as the kernel's own UID: full access (ADR-0018 d16).
         kernel_uid: uid,
         listing_cache: dir.path().join("listings"),
+        unit_diagnosis: false,
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };
@@ -186,6 +187,7 @@ async fn an_unreachable_server_fails_only_that_request() {
         writer_queue: 64,
         kernel_uid: uid,
         listing_cache: dir.path().join("listings"),
+        unit_diagnosis: false,
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };
@@ -223,6 +225,7 @@ fn config_in(dir: &Path, uid: u32) -> DriverConfig {
         writer_queue: 64,
         kernel_uid: uid,
         listing_cache: dir.join("listings"),
+        unit_diagnosis: false,
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.join("no-tiers.yaml")),
     }

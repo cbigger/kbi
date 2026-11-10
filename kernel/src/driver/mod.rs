@@ -38,6 +38,7 @@ use crate::router::{
     AuditRecord, Catalog, CloseReason, ConnId, Dest, Input, Output, PeerInfo, Router,
     RouterSettings, SessionId, SessionTarget,
 };
+use crate::systemd::dbus;
 use framing::{decode, read_frame, write_loop, Frame};
 
 /// Events waiting for the router task.
@@ -58,6 +59,9 @@ pub struct DriverConfig {
     pub kernel_uid: u32,
     /// Where listing caches are kept (ADR-0015 d2).
     pub listing_cache: PathBuf,
+    /// Ask systemd why a server could not be reached (ADR-0017 d10). Off in
+    /// tests, whose servers are not systemd units.
+    pub unit_diagnosis: bool,
     pub catalog: Catalog,
     pub tiers: TierConfig,
 }
@@ -73,6 +77,7 @@ impl DriverConfig {
             // SAFETY: getuid cannot fail.
             kernel_uid: unsafe { libc::getuid() },
             listing_cache: config.paths.listing_cache.clone(),
+            unit_diagnosis: true,
             catalog: startup::shipped_catalog(),
             tiers: startup::load_tiers(&config.paths.tiers),
         }
@@ -93,6 +98,35 @@ pub fn socket_path(run_dir: &Path, target: &SessionTarget) -> PathBuf {
         .strip_prefix(derived::RUN_DIR)
         .expect("derived socket paths are under the run directory");
     run_dir.join(relative)
+}
+
+/// The unit base name that runs a session target.
+pub fn unit_base(target: &SessionTarget) -> String {
+    match target {
+        SessionTarget::System { server } => derived::system_unit(server),
+        SessionTarget::Installed { server } => derived::installed_unit(server),
+        SessionTarget::PerAgent { server, user } if server == "core-fs" => {
+            derived::core_fs_unit_instance(user)
+        }
+        SessionTarget::PerAgent { server, user } => derived::per_agent_unit_instance(server, user),
+    }
+}
+
+/// The command root runs to clear a target's failed units.
+pub fn reset_command(target: &SessionTarget) -> String {
+    match target {
+        SessionTarget::PerAgent { server, user } => {
+            format!("kbi server reset {server} --agent {user}")
+        }
+        other => format!("kbi server reset {}", other.server()),
+    }
+}
+
+/// Why a target's units cannot be reached, according to systemd.
+async fn unit_cause(target: &SessionTarget) -> Option<String> {
+    let base = unit_base(target);
+    let (socket, service) = dbus::server_units(&base).await?;
+    dbus::diagnose(&base, &socket, &service, &reset_command(target))
 }
 
 /// Which side a connection is on.
@@ -148,6 +182,7 @@ struct Driver {
     max_message_bytes: usize,
     writer_queue: usize,
     kernel_uid: u32,
+    unit_diagnosis: bool,
     events: mpsc::Sender<Event>,
     audit: mpsc::Sender<AuditRecord>,
     cache: mpsc::UnboundedSender<cache::CacheOp>,
@@ -176,6 +211,7 @@ pub async fn run(
         max_message_bytes: config.max_message_bytes,
         writer_queue: config.writer_queue.max(1),
         kernel_uid: config.kernel_uid,
+        unit_diagnosis: config.unit_diagnosis,
         events: events_tx,
         audit: audit_tx,
         cache: cache_tx,
@@ -384,13 +420,19 @@ impl Driver {
                 self.opening.insert(session);
                 let path = socket_path(&self.run_dir, &target);
                 let events = self.events.clone();
+                let diagnose = self.unit_diagnosis;
                 tokio::spawn(async move {
                     let event = match UnixStream::connect(&path).await {
                         Ok(stream) => Event::SessionStream { session, stream },
-                        Err(e) => Event::Input(Input::SessionConnectFailed {
-                            session,
-                            reason: format!("{}: {e}", path.display()),
-                        }),
+                        Err(e) => {
+                            let mut reason = format!("{}: {e}", path.display());
+                            if diagnose {
+                                if let Some(cause) = unit_cause(&target).await {
+                                    reason = format!("{reason}; {cause}");
+                                }
+                            }
+                            Event::Input(Input::SessionConnectFailed { session, reason })
+                        }
                     };
                     let _ = events.send(event).await;
                 });
@@ -491,6 +533,20 @@ mod tests {
             }),
             root.join("agents/alice/core-fs.sock")
         );
+        let alice = SessionTarget::PerAgent {
+            server: "core-fs".into(),
+            user: "alice".into(),
+        };
+        assert_eq!(unit_base(&alice), "kbi-core-fs@alice");
+        assert_eq!(
+            reset_command(&alice),
+            "kbi server reset core-fs --agent alice"
+        );
+        let policy = SessionTarget::System {
+            server: "policy".into(),
+        };
+        assert_eq!(unit_base(&policy), "kbi-policy");
+        assert_eq!(reset_command(&policy), "kbi server reset policy");
         assert_eq!(
             socket_path(
                 Path::new(derived::RUN_DIR),
