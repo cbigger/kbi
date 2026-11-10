@@ -129,6 +129,9 @@ def install(bin_dir):
     shutil.copy2(bin_dir / "kbi-core-fs", "/usr/lib/kbi/servers/kbi-core-fs")
     shutil.copy2(bin_dir / "kbi", "/usr/bin/kbi")
 
+    # Neither directory exists on a stock Debian install until something uses it.
+    for d in ("/etc/sysusers.d", "/etc/tmpfiles.d", "/etc/systemd/system"):
+        os.makedirs(d, exist_ok=True)
     shutil.copy2(REPO / "config/sysusers.d/kbi.conf", "/etc/sysusers.d/kbi.conf")
     shutil.copy2(REPO / "config/tmpfiles.d/kbi.conf", "/etc/tmpfiles.d/kbi.conf")
     sh("systemd-sysusers")
