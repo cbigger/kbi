@@ -28,7 +28,7 @@ use tokio::net::unix::OwnedReadHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::config::KernelConfig;
 use crate::jsonrpc::parser::ParseError;
@@ -233,6 +233,32 @@ pub async fn run(
     Ok(())
 }
 
+/// A server's log message to the journal, at the nearest tracing level.
+fn server_log(
+    server: &str,
+    session: SessionId,
+    level: &str,
+    logger: Option<&str>,
+    data: &serde_json::Value,
+) {
+    let logger = logger.unwrap_or("");
+    let session = session.to_string();
+    match level {
+        "debug" => {
+            debug!(target: "kbi::server", %server, %session, logger, mcp_level = level, %data, "server log")
+        }
+        "info" | "notice" => {
+            info!(target: "kbi::server", %server, %session, logger, mcp_level = level, %data, "server log")
+        }
+        "warning" => {
+            warn!(target: "kbi::server", %server, %session, logger, mcp_level = level, %data, "server log")
+        }
+        _ => {
+            error!(target: "kbi::server", %server, %session, logger, mcp_level = level, %data, "server log")
+        }
+    }
+}
+
 async fn audit_loop(mut rx: mpsc::Receiver<AuditRecord>) {
     while let Some(record) = rx.recv().await {
         info!(target: "kbi::audit", event = record.event.as_str(), detail = %record.detail, "audit");
@@ -393,6 +419,13 @@ impl Driver {
             Output::DeleteListingCache { server } => {
                 let _ = self.cache.send(cache::CacheOp::Delete { server });
             }
+            Output::ServerLog {
+                server,
+                session,
+                level,
+                logger,
+                data,
+            } => server_log(&server, session, &level, logger.as_deref(), &data),
             Output::Audit(record) => {
                 // The one wait: losing audit records is worse than a pause.
                 let _ = self.audit.send(record).await;

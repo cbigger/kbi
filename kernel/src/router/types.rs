@@ -222,6 +222,15 @@ pub enum Output {
     WriteListingCache { server: String, document: Value },
     /// Remove the listing cache of a server that is no longer installed.
     DeleteListingCache { server: String },
+    /// A server's log message, for the journal.
+    ServerLog {
+        server: String,
+        session: SessionId,
+        /// An MCP level name.
+        level: String,
+        logger: Option<String>,
+        data: Value,
+    },
 }
 
 /// One audit record.

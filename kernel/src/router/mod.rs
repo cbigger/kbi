@@ -13,6 +13,7 @@ mod errors;
 mod instructions;
 mod lifecycle;
 mod listings;
+mod logging;
 mod requests;
 mod resources;
 mod rewrite;

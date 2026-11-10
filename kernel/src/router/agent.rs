@@ -67,6 +67,8 @@ pub(super) struct AgentConn {
     pub client: Option<ClientInfo>,
     /// Messages received before permissions were resolved, replayed after.
     pub held: Vec<Message>,
+    /// The level this connection asked for with `logging/setLevel`.
+    pub log_level: Option<super::logging::LogLevel>,
 }
 
 impl AgentConn {
@@ -101,6 +103,7 @@ pub fn advertised_capabilities() -> Value {
         "prompts": { "listChanged": true },
         "resources": { "subscribe": true, "listChanged": true },
         "completions": {},
+        "logging": {},
     })
 }
 
@@ -134,6 +137,7 @@ impl Router {
                 permissions: None,
                 client: None,
                 held: Vec::new(),
+                log_level: None,
             },
         );
     }
@@ -259,6 +263,10 @@ impl Router {
             self.cancel_agent_requests(conn);
             self.release_subscriptions(conn);
             let agent = self.agents.remove(&conn).expect("checked above");
+            // Its level no longer counts towards the account's.
+            if agent.log_level.is_some() {
+                self.sync_account_log_level(agent.peer.uid);
+            }
             self.audit(
                 AuditEvent::AgentClosed,
                 json!({ "conn": conn.to_string(), "uid": agent.peer.uid, "reason": format!("{reason:?}") }),

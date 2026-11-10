@@ -140,6 +140,8 @@ During a call, servers may send requests back to your client: sampling (asking y
 
 Requests from untrusted (Ring 2) servers are denied unless root explicitly enabled them.
 
+**Server logs.** KBI advertises `logging`. Send `logging/setLevel` to receive servers' log messages (`notifications/message`) at that level or more severe. A connection that never sets a level receives none. All of an account's connections share their sessions to a server, so the server is sent the most verbose level any of them asked for, and KBI filters per connection. Every server log message is also written to the journal.
+
 ## 7. Changes during a session
 
 - **Tools added or removed:** when root grants or revokes a server, installs or removes one, or a server changes its own tool list, KBI sends `notifications/tools/list_changed`, and the resources and prompts equivalents. Clients should re-fetch the lists.

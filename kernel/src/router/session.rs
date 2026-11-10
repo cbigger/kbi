@@ -80,6 +80,8 @@ pub(super) struct Session {
     pub last_used: u64,
     /// An idle timer is running for the current generation.
     pub idle_armed: bool,
+    /// The log level last sent to the server.
+    pub log_level: Option<super::logging::LogLevel>,
 }
 
 /// Client capabilities the kernel advertises to a server. Sampling,
@@ -137,6 +139,7 @@ impl Router {
                 generation: 0,
                 last_used: 0,
                 idle_armed: false,
+                log_level: None,
             },
         );
         if !waiting {
@@ -252,6 +255,7 @@ impl Router {
         self.backoff.remove(&(s.owner.clone(), s.target.clone()));
         self.flush_queue(session, queued);
         self.refresh_cached(session);
+        self.sync_session_log_level(session);
         self.check_idle(session);
     }
 

@@ -155,6 +155,7 @@ impl Router {
             protocol::METHOD_RESOURCES_SUBSCRIBE => self.route_subscribe(conn, req),
             protocol::METHOD_RESOURCES_UNSUBSCRIBE => self.route_unsubscribe(conn, req),
             protocol::METHOD_COMPLETION_COMPLETE => self.route_completion(conn, req),
+            protocol::METHOD_LOGGING_SET_LEVEL => self.set_log_level(conn, req),
             method => {
                 let error = RpcError::method_not_found(method);
                 self.respond_error(Dest::Agent(conn), Some(req.id), error);
@@ -455,6 +456,7 @@ impl Router {
         match n.method.as_str() {
             protocol::NOTIF_PROGRESS => self.server_progress(session, n),
             protocol::NOTIF_RESOURCES_UPDATED => self.resource_updated(session, n),
+            protocol::NOTIF_LOGGING_MESSAGE => self.server_log(session, n),
             protocol::NOTIF_TOOLS_LIST_CHANGED => self.refresh(session, ListKind::Tools),
             protocol::NOTIF_PROMPTS_LIST_CHANGED => self.refresh(session, ListKind::Prompts),
             protocol::NOTIF_RESOURCES_LIST_CHANGED => {

@@ -131,7 +131,8 @@ fn server_init_ok(id: Value, version: &str) -> Message {
             "tools": {"listChanged": true},
             "prompts": {"listChanged": true},
             "resources": {"subscribe": true, "listChanged": true},
-            "completions": {}
+            "completions": {},
+            "logging": {}
         },
         "serverInfo": {"name":"postgres","version":"2.1.0"},
         "instructions": "Use query for reads."
@@ -2833,4 +2834,138 @@ fn an_uninstalled_server_loses_its_cache() {
     assert!(out.contains(&Output::DeleteListingCache {
         server: "postgres".into()
     }));
+}
+
+// ── Phase 2 §3: MCP logging ─────────────────────────────────────────────────
+
+fn set_level(r: &mut Router, conn: ConnId, level: &str) -> Vec<Output> {
+    request(
+        r,
+        conn,
+        json!(format!("lvl-{level}")),
+        "logging/setLevel",
+        json!({"level": level}),
+    )
+}
+
+fn levels_sent(out: &[Output], s: SessionId) -> Vec<String> {
+    requests_on(out, s, "logging/setLevel")
+        .into_iter()
+        .map(|m| m["params"]["level"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn server_logs(out: &[Output]) -> Vec<(String, String)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::ServerLog { server, level, .. } => Some((server.clone(), level.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn log_message(level: &str) -> Value {
+    json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":level,"logger":"db","data":{"msg":"hello"}}})
+}
+
+#[test]
+fn set_level_is_validated_and_reaches_ready_sessions() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let out = set_level(&mut r, C1, "loud");
+    assert_eq!(reply_to(&out, C1)["error"]["code"], -32602);
+    let out = set_level(&mut r, C1, "warning");
+    assert_eq!(reply_to(&out, C1)["result"], json!({}));
+    assert_eq!(levels_sent(&out, s), ["warning"]);
+    // The same level again is not resent.
+    assert!(levels_sent(&set_level(&mut r, C1, "warning"), s).is_empty());
+}
+
+#[test]
+fn a_shared_session_gets_the_most_verbose_level_of_the_account() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    agent_with(&mut r, C2, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    set_level(&mut r, C1, "error");
+    assert_eq!(levels_sent(&set_level(&mut r, C2, "debug"), s), ["debug"]);
+    // C2 leaves: the session goes back to C1's level.
+    let out = r.handle(Input::AgentClosed {
+        conn: C2,
+        reason: CloseReason::Eof,
+    });
+    assert_eq!(levels_sent(&out, s), ["error"]);
+}
+
+#[test]
+fn a_new_session_is_sent_the_level_when_ready_if_it_offers_logging() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    set_level(&mut r, C1, "info");
+    let s = ready_session(&mut r, "notes");
+    assert_eq!(r.sessions[&s].log_level.map(|l| l.name()), Some("info"));
+
+    // A server without the logging capability is not sent setLevel.
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    set_level(&mut r, C1, "info");
+    let out = request(
+        &mut r,
+        C1,
+        json!(1),
+        "resources/read",
+        json!({"uri":"kbi://notes/x://y"}),
+    );
+    let (s, _) = opened(&out).unwrap();
+    let out = r.handle(Input::SessionConnected { session: s });
+    let id = init_id(&out, s);
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-11-25","capabilities":{"resources":{}},"serverInfo":{"name":"notes"}}}),
+    );
+    assert!(levels_sent(&out, s).is_empty());
+}
+
+#[test]
+fn server_logs_go_to_the_journal_and_to_connections_that_asked() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    agent_with(&mut r, C2, 1000, perms(&["notes"]));
+    agent_with(&mut r, C3, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    set_level(&mut r, C1, "debug");
+    set_level(&mut r, C2, "error");
+    // Another account's connection, at debug, on its own session.
+    agent_with(&mut r, ConnId(9), 1001, perms(&["notes"]));
+    set_level(&mut r, ConnId(9), "debug");
+
+    let out = server_says(&mut r, s, log_message("warning"));
+    assert_eq!(
+        server_logs(&out),
+        [("notes".to_string(), "warning".to_string())]
+    );
+    let to_c1 = sent_to(&out, Dest::Agent(C1));
+    assert_eq!(to_c1.len(), 1);
+    assert_eq!(to_c1[0]["params"]["data"]["msg"], "hello");
+    assert!(
+        sent_to(&out, Dest::Agent(C2)).is_empty(),
+        "below C2's level"
+    );
+    assert!(
+        sent_to(&out, Dest::Agent(C3)).is_empty(),
+        "C3 never set a level"
+    );
+    assert!(
+        sent_to(&out, Dest::Agent(ConnId(9))).is_empty(),
+        "another account"
+    );
+
+    let out = server_says(&mut r, s, log_message("critical"));
+    assert_eq!(sent_to(&out, Dest::Agent(C2)).len(), 1);
+
+    let out = server_says(&mut r, s, log_message("chatty"));
+    assert!(server_logs(&out).is_empty());
+    assert_eq!(audits(&out), vec![AuditEvent::NotificationDropped]);
 }
