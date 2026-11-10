@@ -111,7 +111,7 @@ Choices not specified above, recorded as each section is done. Those that shape 
 
 ### Section 3: removed accounts, failed lookups and the lookup timeout
 
-1. **When an account counts as removed.** The account had a username at its last lookup and the refresh finds no passwd entry. An account that never had one stays connected, with what it had (section 2 of register 26, item 22).
+1. **When an account counts as removed.** The account had a username at its last lookup and the refresh finds no passwd entry. An account that never had one stays connected, with what it had (register section 26, item 22).
 2. **Removing an account:**
    - one `agent-removed` audit record, naming the UID, the old username and the number of connections;
    - every connection of the UID is closed, including one still on its first lookup, through the normal close path. That path cancels its calls at the servers and releases its subscriptions, and each connection gets its own `agent-closed` record;
