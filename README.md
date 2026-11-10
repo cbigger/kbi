@@ -2,7 +2,7 @@
 
 An agent-first microkernel for MCP on Linux. KBI presents every MCP server an agent may use as a single MCP server, runs those servers as sandboxed systemd services, and treats agents as ordinary Linux accounts. The Linux security model (users, groups, namespaces, cgroups, seccomp) maps directly onto MCP access control.
 
-> **Status:** under active development. This README describes the target design in [`docs/architecture.md`](docs/architecture.md) (Revision 3). Phases 0 to 2 are implemented: the kernel, `kbi connect` and a read-only core-fs run under systemd, with live-host verification of Phase 2 pending. See "Implementation phases" in the architecture document.
+> **Status:** under active development. This README describes the target design in [`docs/architecture.md`](docs/architecture.md) (Revision 3). Phases 0 to 2 are complete: the kernel, `kbi connect` and a read-only core-fs run under systemd, verified on a live Debian 13 host. See "Implementation phases" in the architecture document.
 
 ## Why KBI
 

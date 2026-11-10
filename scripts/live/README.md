@@ -51,4 +51,4 @@ On a failure, the script prints where to look: `journalctl -u kbi-kernel.service
 
 | Date | Host | systemd | Result |
 |---|---|---|---|
-| | | | |
+| 2026-11-10 | Debian 13 (trixie), fresh disposable Qubes VM, clean release build | not captured | 11 passed, 0 failed (reported; the output was not kept) |

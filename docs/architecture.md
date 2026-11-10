@@ -2439,7 +2439,7 @@ Tested with deterministic router tests and hand-crafted socket peers.
 
 Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/call` on the server, on a live host. Live-host checks in a VM are verification, expected before the MVP.
 
-**Implemented**, with core-fs (read tools only) as the first server. Control sessions moved to Phase 7. The live checks are `scripts/live/phase2.py`; their results are recorded in `scripts/live/README.md`.
+**Complete**, with core-fs (read tools only) as the first server. Control sessions moved to Phase 7. The live checks, `scripts/live/phase2.py`, passed on Debian 13 (`scripts/live/README.md`).
 
 ### Phase 3: Identity and Permissions
 Peer credentials, the NSS lookup, root agents, same-UID access and several connections per agent were built in Phase 1. What remains needs no kbi-apply (ADR-0025):
@@ -2567,7 +2567,7 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 
 **systemd and units**
 - `Accept=no` sockets pass the listening socket through sd_listen_fds. **Verified** (audit).
-- Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk.
+- Template sockets (`kbi-core-fs@`, `kbi-egress@`, `kbi-agent-egress@`) activate the matching service instance. Standard behaviour, low risk. **Verified** for `kbi-core-fs@` by the Phase 2 live run, including idle exit and reactivation (`scripts/live/README.md`).
 - `ListenStream=` under `/run/kbi/agents/<user>/` creates the directory with `DirectoryMode=`, with modes that let the kernel connect (ADR-0011).
 - `BindReadOnlyPaths=` into the unit's own `RuntimeDirectory=` works for service accounts, per-agent instances and core-fs, and `connect()` succeeds through the bind (ADR-0012). **Verified** for a static account and a dynamic user, including that the directory is unreachable without the bind (ADR-0022).
 - `IPAddressAllow=127.0.0.53/32` together with `IPAddressDeny=any`, or with the egress deny table, permits resolution over UDP and TCP (ADR-0012). **Required before Phase 8** (ADR-0024); not yet run, because the Debian 13 host had no systemd-resolved.
