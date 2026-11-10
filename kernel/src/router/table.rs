@@ -185,6 +185,15 @@ pub(super) struct Listing {
     pub entries: Vec<Entry>,
     /// A listing cap was reached (ADR-0018 d4).
     pub truncated: bool,
+    /// Loaded from the cache, and not yet confirmed by a live listing.
+    pub from_cache: bool,
+}
+
+impl Listing {
+    /// The same content, wherever it came from.
+    pub fn same_as(&self, other: &Listing) -> bool {
+        self.entries == other.entries && self.truncated == other.truncated
+    }
 }
 
 /// Something worth auditing found while mapping a listing.

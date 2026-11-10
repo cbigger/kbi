@@ -251,6 +251,7 @@ impl Router {
         let s = &self.sessions[&session];
         self.backoff.remove(&(s.owner.clone(), s.target.clone()));
         self.flush_queue(session, queued);
+        self.refresh_cached(session);
         self.check_idle(session);
     }
 

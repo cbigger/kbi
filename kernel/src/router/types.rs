@@ -175,6 +175,8 @@ pub enum Input {
     CatalogUpdated { catalog: Catalog },
     /// tiers.yaml was loaded or changed.
     TiersUpdated { tiers: kbi_tiers::TierConfig },
+    /// A server's cached listings, read at startup (ADR-0015 d2, d4).
+    ListingCacheLoaded { server: String, document: Value },
 }
 
 /// Why a connection or session ended.
@@ -216,6 +218,10 @@ pub enum Output {
     StartTimer { timer: TimerId, after: Duration },
     /// Record a security decision, in order (ADR-0017 d5).
     Audit(AuditRecord),
+    /// Replace a server's listing cache file (ADR-0015 d2).
+    WriteListingCache { server: String, document: Value },
+    /// Remove the listing cache of a server that is no longer installed.
+    DeleteListingCache { server: String },
 }
 
 /// One audit record.

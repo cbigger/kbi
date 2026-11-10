@@ -2662,3 +2662,175 @@ fn a_ready_session_that_ends_does_not_cool_down() {
     let out = call(&mut r, C1, json!("next"), "postgres__query", json!({}));
     assert!(opened(&out).is_some());
 }
+
+// ── Phase 2 §2: the listing cache (ADR-0015 d2 to d5) ───────────────────────
+
+fn cache_doc(server: &str, tools: &[&str]) -> Value {
+    json!({
+        "version": 1,
+        "server": server,
+        "instructions": "From the cache.",
+        "instructionsTruncated": false,
+        "listings": { "tools": { "items": tool_list(tools)["tools"], "truncated": false } }
+    })
+}
+
+fn load_cache(r: &mut Router, server: &str, tools: &[&str]) -> Vec<Output> {
+    r.handle(Input::ListingCacheLoaded {
+        server: server.into(),
+        document: cache_doc(server, tools),
+    })
+}
+
+fn cache_writes(out: &[Output]) -> Vec<(String, Value)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::WriteListingCache { server, document } => {
+                Some((server.clone(), document.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_cached_listing_is_served_without_starting_the_server() {
+    let mut r = platform(&["core-fs"], CORE_TIER1);
+    let out = load_cache(&mut r, "core-fs", &["read_file", "grep"]);
+    assert!(out.is_empty(), "loading is silent");
+    agent_with(&mut r, C1, 1000, perms(&[]));
+    assert!(
+        r.sessions.is_empty(),
+        "no prefetch: the cache is the listing"
+    );
+    let out = tools_list(&mut r, C1, json!(1));
+    assert!(opened(&out).is_none());
+    assert_eq!(
+        names_in(&reply_to(&out, C1)),
+        [
+            "core-fs__read_file",
+            "core-fs__grep",
+            "list_namespace_tools",
+            "read_skill"
+        ]
+    );
+    // The namespace view, with the server's instructions, comes from it too.
+    let out = meta(
+        &mut r,
+        C1,
+        json!(2),
+        "list_namespace_tools",
+        json!({"namespace":"core-fs"}),
+    );
+    assert!(opened(&out).is_none());
+    let ns = &reply_to(&out, C1)["result"]["structuredContent"];
+    assert_eq!(ns["instructions"], "From the cache.");
+    assert_eq!(ns["tools"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_live_listing_writes_the_cache() {
+    let mut r = platform(&["core-fs"], CORE_TIER1);
+    agent_with(&mut r, C1, 1000, perms(&[]));
+    let out = serve(&mut r, "core-fs", tool_list(&["read_file", "grep"]));
+    let writes = cache_writes(&out);
+    assert_eq!(writes.len(), 1);
+    let (server, doc) = &writes[0];
+    assert_eq!(server, "core-fs");
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["server"], "core-fs");
+    assert_eq!(doc["instructions"], "Use query for reads.");
+    assert_eq!(doc["listings"]["tools"]["items"][1]["name"], "grep");
+    assert_eq!(doc["listings"]["tools"]["truncated"], false);
+
+    // The document loads back into the same listing.
+    let mut fresh = platform(&["core-fs"], CORE_TIER1);
+    fresh.handle(Input::ListingCacheLoaded {
+        server: server.clone(),
+        document: doc.clone(),
+    });
+    let k = tk("core-fs");
+    assert!(fresh.listings[&k].same_as(&r.listings[&k]));
+    assert!(fresh.listings[&k].from_cache && !r.listings[&k].from_cache);
+}
+
+#[test]
+fn cached_listings_are_refreshed_when_the_server_is_next_reached() {
+    let mut r = platform(&["core-fs"], CORE_TIER1);
+    load_cache(&mut r, "core-fs", &["read_file"]);
+    ready_with(&mut r, C1, 1000, perms(&[]));
+    let out = call(&mut r, C1, json!(1), "core-fs__read_file", json!({}));
+    let (s, _) = opened(&out).unwrap();
+    let out = make_ready(&mut r, s);
+    assert_eq!(calls_on(&out, s).len(), 1, "the call goes first");
+    assert_eq!(
+        requests_on(&out, s, "tools/list").len(),
+        1,
+        "then the refresh"
+    );
+
+    let out = serve(&mut r, "core-fs", tool_list(&["read_file", "grep"]));
+    assert_eq!(
+        notifications_to(&out, C1),
+        vec!["notifications/tools/list_changed"]
+    );
+    assert_eq!(cache_writes(&out).len(), 1);
+    assert!(!r.listings[&tk("core-fs")].from_cache);
+
+    // Live now: a later session does not refetch.
+    let out = r.handle(Input::SessionClosed {
+        session: s,
+        reason: CloseReason::Eof,
+    });
+    assert!(cache_writes(&out).is_empty());
+    let out = call(&mut r, C1, json!(2), "core-fs__read_file", json!({}));
+    let (s2, _) = opened(&out).unwrap();
+    assert!(requests_on(&make_ready(&mut r, s2), s2, "tools/list").is_empty());
+}
+
+#[test]
+fn an_unchanged_refresh_tells_no_one() {
+    let mut r = platform(&["core-fs"], CORE_TIER1);
+    load_cache(&mut r, "core-fs", &["read_file"]);
+    ready_with(&mut r, C1, 1000, perms(&[]));
+    let out = call(&mut r, C1, json!(1), "core-fs__read_file", json!({}));
+    make_ready(&mut r, opened(&out).unwrap().0);
+    let out = serve(&mut r, "core-fs", tool_list(&["read_file"]));
+    assert!(notifications_to(&out, C1).is_empty());
+}
+
+#[test]
+fn unusable_cache_documents_are_ignored() {
+    let mut r = platform(&["core-fs"], CORE_TIER1);
+    let mut wrong_version = cache_doc("core-fs", &["a"]);
+    wrong_version["version"] = json!(2);
+    let docs = [
+        ("core-fs", wrong_version),
+        ("core-fs", cache_doc("postgres", &["a"])),
+        ("postgres", cache_doc("postgres", &["a"])),
+        ("core-fs", json!("not an object")),
+    ];
+    for (server, document) in docs {
+        r.handle(Input::ListingCacheLoaded {
+            server: server.into(),
+            document,
+        });
+    }
+    assert!(r.listings.is_empty() && r.server_instructions.is_empty());
+}
+
+#[test]
+fn an_uninstalled_server_loses_its_cache() {
+    let mut r = platform(
+        &["core-fs", "postgres"],
+        "tier1:\n  - server: postgres\n    tools: [q]\n",
+    );
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    serve(&mut r, "postgres", tool_list(&["q"]));
+    let out = r.handle(Input::CatalogUpdated {
+        catalog: catalog(&["core-fs"]),
+    });
+    assert!(out.contains(&Output::DeleteListingCache {
+        server: "postgres".into()
+    }));
+}

@@ -21,7 +21,8 @@ use super::errors::unavailable;
 use super::session::{Origin, SessionState};
 use super::table::{map_listing, ListKind, Listing, ListingIssue};
 use super::{
-    target_for, AuditEvent, Catalog, ConnId, Dest, Router, SessionId, SessionOwner, SessionTarget,
+    target_for, AuditEvent, Catalog, ConnId, Dest, Output, Router, SessionId, SessionOwner,
+    SessionTarget,
 };
 use crate::jsonrpc::types::{Message, Request, RequestId, Response};
 
@@ -109,7 +110,7 @@ impl Router {
 
     /// Start fetching a listing over `session`, unless a fetch is already
     /// running. A server that does not offer the listing has an empty one.
-    fn start_fetch_on(&mut self, session: SessionId, server: &str, kind: ListKind) {
+    pub(super) fn start_fetch_on(&mut self, session: SessionId, server: &str, kind: ListKind) {
         let k = key(server, kind);
         if self.fetches.contains_key(&k) {
             return;
@@ -246,8 +247,8 @@ impl Router {
         }
     }
 
-    /// A complete listing: map it, update the routing table, answer whoever
-    /// was waiting, and tell agents if what they can see changed.
+    /// A complete live listing: store it, answer whoever was waiting, update
+    /// the cache, and tell agents if what they can see changed.
     fn install_listing(&mut self, server: &str, kind: ListKind, fetch: Fetch, truncated: bool) {
         let k = key(server, kind);
         if !self.catalog.contains(server) {
@@ -260,10 +261,31 @@ impl Router {
                 json!({ "server": server, "listing": kind.label(), "pages": fetch.pages, "entries": fetch.items.len() }),
             );
         }
+        let changed = self.store_listing(server, kind, fetch.items, truncated, false);
+        self.resolve_waiters(&k, None);
+        self.write_cache(server);
+        if changed {
+            self.fan_out_change(server, kind);
+        }
+        if fetch.stale && self.sessions.contains_key(&fetch.session) {
+            self.start_fetch_on(fetch.session, server, kind);
+        }
+    }
+
+    /// Map a listing and hold it, updating the routing table. Returns whether
+    /// it differs from the listing held before. Mapping issues are audited
+    /// for live listings; a cached listing was audited when it was fetched.
+    pub(super) fn store_listing(
+        &mut self,
+        server: &str,
+        kind: ListKind,
+        items: Vec<Value>,
+        truncated: bool,
+        from_cache: bool,
+    ) -> bool {
         let scheme = self.settings.resource_scheme.clone();
-        let (entries, issues) =
-            map_listing(&self.settings.wire, &scheme, server, kind, fetch.items);
-        for issue in issues {
+        let (entries, issues) = map_listing(&self.settings.wire, &scheme, server, kind, items);
+        for issue in issues.into_iter().filter(|_| !from_cache) {
             let listing = kind.label();
             let (event, detail) = match issue {
                 ListingIssue::InvalidEntry { index } => (
@@ -291,18 +313,14 @@ impl Router {
                 self.table.insert(kind, e.wire.clone(), server, &e.original);
             }
         }
-        let listing = Listing { entries, truncated };
-        let changed = self
-            .listings
-            .insert(k.clone(), listing.clone())
-            .is_some_and(|previous| previous != listing);
-        self.resolve_waiters(&k, None);
-        if changed {
-            self.fan_out_change(server, kind);
-        }
-        if fetch.stale && self.sessions.contains_key(&fetch.session) {
-            self.start_fetch_on(fetch.session, server, kind);
-        }
+        let listing = Listing {
+            entries,
+            truncated,
+            from_cache,
+        };
+        self.listings
+            .insert(key(server, kind), listing.clone())
+            .is_some_and(|previous| !previous.same_as(&listing))
     }
 
     /// A fetch failed, or its session was lost. A listing already held is
@@ -470,10 +488,15 @@ impl Router {
             .filter(|(s, _)| !self.catalog.contains(s))
             .cloned()
             .collect();
+        let mut removed = BTreeSet::new();
         for (server, kind) in gone {
             self.listings.remove(&(server.clone(), kind));
             self.table.remove(&server, kind);
             self.server_instructions.remove(&server);
+            removed.insert(server);
+        }
+        for server in removed {
+            self.out.push(Output::DeleteListingCache { server });
         }
         self.notify_all(&[ListKind::Tools, ListKind::Prompts, ListKind::Resources]);
     }

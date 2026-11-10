@@ -105,6 +105,7 @@ async fn agent_to_core_fs_through_the_driver() {
         writer_queue: 64,
         // The test runs as the kernel's own UID: full access (ADR-0018 d16).
         kernel_uid: uid,
+        listing_cache: dir.path().join("listings"),
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };
@@ -184,6 +185,7 @@ async fn an_unreachable_server_fails_only_that_request() {
         max_message_bytes: MAX,
         writer_queue: 64,
         kernel_uid: uid,
+        listing_cache: dir.path().join("listings"),
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };
@@ -209,6 +211,78 @@ async fn an_unreachable_server_fails_only_that_request() {
         .await;
     assert_eq!(c.recv().await["id"], 2);
 
+    let _ = stop.send(());
+    kernel.await.unwrap().unwrap();
+}
+
+fn config_in(dir: &Path, uid: u32) -> DriverConfig {
+    DriverConfig {
+        settings: RouterSettings::default(),
+        run_dir: dir.to_path_buf(),
+        max_message_bytes: MAX,
+        writer_queue: 64,
+        kernel_uid: uid,
+        listing_cache: dir.join("listings"),
+        catalog: startup::shipped_catalog(),
+        tiers: startup::load_tiers(&dir.join("no-tiers.yaml")),
+    }
+}
+
+async fn list_tools(kernel_sock: &Path) -> Vec<String> {
+    let mut c = Client::connect(kernel_sock).await;
+    c.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}))
+        .await;
+    c.recv().await;
+    c.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .await;
+    c.recv().await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn listings_survive_a_restart_without_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let uid = unsafe { libc::getuid() };
+    let (user, _) = peercred::lookup_user(uid).unwrap();
+    let agent_dir = dir.path().join("agents").join(&user);
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let core_fs_sock = agent_dir.join("core-fs.sock");
+    let server = tokio::spawn(fake_core_fs(UnixListener::bind(&core_fs_sock).unwrap()));
+    let kernel_sock = dir.path().join("kernel.sock");
+
+    // First run: listed live, and cached.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let kernel = tokio::spawn(driver::run(
+        UnixListener::bind(&kernel_sock).unwrap(),
+        config_in(dir.path(), uid),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let live = list_tools(&kernel_sock).await;
+    let _ = stop.send(());
+    kernel.await.unwrap().unwrap();
+    assert!(dir.path().join("listings/core-fs.json").exists());
+
+    // The server goes away; the second run answers from the cache.
+    server.abort();
+    std::fs::remove_file(&core_fs_sock).unwrap();
+    std::fs::remove_file(&kernel_sock).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let kernel = tokio::spawn(driver::run(
+        UnixListener::bind(&kernel_sock).unwrap(),
+        config_in(dir.path(), uid),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let cached = list_tools(&kernel_sock).await;
+    assert_eq!(cached, live);
+    assert!(cached.contains(&"core-fs__read_file".to_string()));
     let _ = stop.send(());
     kernel.await.unwrap().unwrap();
 }

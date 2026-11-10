@@ -12,6 +12,7 @@
 //! - audit records go, in decision order, to a dedicated queue drained to the
 //!   journal. That queue is the one place the router task waits.
 
+pub mod cache;
 pub mod framing;
 pub mod startup;
 
@@ -55,6 +56,8 @@ pub struct DriverConfig {
     pub writer_queue: usize,
     /// The kernel's own UID, which has full access (ADR-0018 d16).
     pub kernel_uid: u32,
+    /// Where listing caches are kept (ADR-0015 d2).
+    pub listing_cache: PathBuf,
     pub catalog: Catalog,
     pub tiers: TierConfig,
 }
@@ -69,6 +72,7 @@ impl DriverConfig {
             writer_queue: config.limits.writer_queue_messages as usize,
             // SAFETY: getuid cannot fail.
             kernel_uid: unsafe { libc::getuid() },
+            listing_cache: config.paths.listing_cache.clone(),
             catalog: startup::shipped_catalog(),
             tiers: startup::load_tiers(&config.paths.tiers),
         }
@@ -146,6 +150,7 @@ struct Driver {
     kernel_uid: u32,
     events: mpsc::Sender<Event>,
     audit: mpsc::Sender<AuditRecord>,
+    cache: mpsc::UnboundedSender<cache::CacheOp>,
     agents: HashMap<ConnId, Conn>,
     sessions: HashMap<SessionId, Conn>,
     /// Sessions being connected; a connection that completes after the
@@ -163,6 +168,8 @@ pub async fn run(
     let (events_tx, mut events) = mpsc::channel(INBOX);
     let (audit_tx, audit_rx) = mpsc::channel(AUDIT_QUEUE);
     let audit_task = tokio::spawn(audit_loop(audit_rx));
+    let (cache_tx, cache_rx) = mpsc::unbounded_channel();
+    let cache_task = tokio::spawn(cache::writer_loop(config.listing_cache.clone(), cache_rx));
     let mut router = Router::new(config.settings);
     let mut driver = Driver {
         run_dir: config.run_dir,
@@ -171,6 +178,7 @@ pub async fn run(
         kernel_uid: config.kernel_uid,
         events: events_tx,
         audit: audit_tx,
+        cache: cache_tx,
         agents: HashMap::new(),
         sessions: HashMap::new(),
         opening: HashSet::new(),
@@ -192,6 +200,15 @@ pub async fn run(
             },
         )
         .await;
+    let dir = config.listing_cache.clone();
+    let documents = tokio::task::spawn_blocking(move || cache::load_all(&dir))
+        .await
+        .unwrap_or_default();
+    for (server, document) in documents {
+        driver
+            .process(&mut router, Input::ListingCacheLoaded { server, document })
+            .await;
+    }
 
     tokio::pin!(shutdown);
     loop {
@@ -211,6 +228,8 @@ pub async fn run(
     }
     drop(driver);
     let _ = audit_task.await;
+    // Pending cache writes finish before the kernel exits.
+    let _ = cache_task.await;
     Ok(())
 }
 
@@ -367,6 +386,12 @@ impl Driver {
                     tokio::time::sleep(after).await;
                     let _ = events.send(Event::Input(Input::TimerFired { timer })).await;
                 });
+            }
+            Output::WriteListingCache { server, document } => {
+                let _ = self.cache.send(cache::CacheOp::Write { server, document });
+            }
+            Output::DeleteListingCache { server } => {
+                let _ = self.cache.send(cache::CacheOp::Delete { server });
             }
             Output::Audit(record) => {
                 // The one wait: losing audit records is worse than a pause.

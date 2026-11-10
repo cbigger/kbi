@@ -111,6 +111,7 @@ async fn a_client_reaches_a_server_through_kbi_connect_and_the_kernel() {
         max_message_bytes: 1 << 20,
         writer_queue: 64,
         kernel_uid: uid,
+        listing_cache: dir.path().join("listings"),
         catalog: startup::shipped_catalog(),
         tiers: startup::load_tiers(&dir.path().join("no-tiers.yaml")),
     };

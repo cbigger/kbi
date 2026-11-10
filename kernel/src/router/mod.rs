@@ -7,6 +7,7 @@
 //! outputs (ADR-0017 d6).
 
 mod agent;
+mod cache;
 mod discovery;
 mod errors;
 mod instructions;
@@ -170,6 +171,7 @@ impl Router {
             Input::TimerFired { timer } => self.timer_fired(timer),
             Input::CatalogUpdated { catalog } => self.catalog_updated(catalog),
             Input::TiersUpdated { tiers } => self.tiers_updated(tiers),
+            Input::ListingCacheLoaded { server, document } => self.cache_loaded(server, document),
         }
         std::mem::take(&mut self.out)
     }
