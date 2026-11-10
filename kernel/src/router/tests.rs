@@ -3299,3 +3299,72 @@ fn a_namespace_revoked_while_its_listing_was_fetched_is_not_revealed() {
         "postgres__query"
     );
 }
+
+// ── Phase 3 §3: removed accounts and failed lookups ─────────────────────────
+
+fn closed_agents(out: &[Output]) -> Vec<ConnId> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::CloseAgent { conn } => Some(*conn),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_removed_account_is_disconnected_and_its_sessions_closed() {
+    let mut r = router();
+    let (s, sent) = one_call_in_flight(&mut r);
+    agent_with(&mut r, C2, 1000, perms(&["postgres"]));
+    agent_with(&mut r, C3, 1001, perms(&["postgres"]));
+    let (other, _) = call_reaches(&mut r, C3, json!(1));
+
+    let gone = Permissions {
+        username: None,
+        ..Permissions::default()
+    };
+    let out = refresh_to(&mut r, 1000, gone);
+    assert_eq!(closed_agents(&out), vec![C1, C2]);
+    assert_eq!(closed(&out), vec![s]);
+    let events = audits(&out);
+    assert_eq!(events[0], AuditEvent::AgentRemoved);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| **e == AuditEvent::AgentClosed)
+            .count(),
+        2
+    );
+    // The call in flight is cancelled at the server; nobody is answered,
+    // because nobody is left to answer.
+    assert_eq!(cancels_on(&out, s)[0]["params"]["requestId"], sent["id"]);
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+    assert!(r.agents.keys().all(|c| *c == C3));
+    assert!(r.sessions.contains_key(&other));
+}
+
+#[test]
+fn an_account_that_never_had_a_passwd_entry_is_not_removed() {
+    let mut r = router();
+    let nameless = Permissions {
+        username: None,
+        ..Permissions::default()
+    };
+    agent_with(&mut r, C1, 1000, nameless.clone());
+    let out = refresh_to(&mut r, 1000, nameless);
+    assert!(closed_agents(&out).is_empty() && audits(&out).is_empty());
+}
+
+#[test]
+fn a_failed_refresh_lookup_is_audited() {
+    let mut r = router();
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    fire_refresh(&mut r);
+    let out = r.handle(Input::PermissionsRefreshed {
+        uid: 1000,
+        result: Err("account lookup timed out after 10s".into()),
+    });
+    assert_eq!(audits(&out), vec![AuditEvent::PermissionsLookupFailed]);
+    assert!(closed_agents(&out).is_empty());
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty());
+}

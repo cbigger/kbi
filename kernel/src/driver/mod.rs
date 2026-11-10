@@ -100,6 +100,26 @@ pub fn socket_path(run_dir: &Path, target: &SessionTarget) -> PathBuf {
     run_dir.join(relative)
 }
 
+/// How long an account lookup may take (Phase 3 plan section 3). NSS can
+/// block on directory services; a lookup that has not finished by then is
+/// reported as failed: a connect is refused, and a refresh keeps the current
+/// permissions until the next cycle.
+pub const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run a blocking account lookup off the router, within `timeout`. A lookup
+/// that times out keeps its blocking thread until it returns; its result is
+/// discarded.
+async fn lookup<F>(timeout: std::time::Duration, f: F) -> Result<crate::router::Permissions, String>
+where
+    F: FnOnce() -> Result<crate::router::Permissions, String> + Send + 'static,
+{
+    match tokio::time::timeout(timeout, tokio::task::spawn_blocking(f)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(e)) => Err(format!("lookup task failed: {e}")),
+        Err(_) => Err(format!("account lookup timed out after {timeout:?}")),
+    }
+}
+
 /// The unit base name that runs a session target.
 pub fn unit_base(target: &SessionTarget) -> String {
     match target {
@@ -405,10 +425,10 @@ impl Driver {
                 let events = self.events.clone();
                 let kernel_uid = self.kernel_uid;
                 tokio::spawn(async move {
-                    let resolved =
-                        tokio::task::spawn_blocking(move || permissions::resolve(uid, kernel_uid))
-                            .await
-                            .unwrap_or_else(|e| Err(format!("lookup task failed: {e}")));
+                    let resolved = lookup(LOOKUP_TIMEOUT, move || {
+                        permissions::resolve(uid, kernel_uid)
+                    })
+                    .await;
                     let input = match resolved {
                         Ok(permissions) => Input::PermissionsResolved { conn, permissions },
                         Err(reason) => Input::PermissionsFailed { conn, reason },
@@ -420,10 +440,10 @@ impl Driver {
                 let events = self.events.clone();
                 let kernel_uid = self.kernel_uid;
                 tokio::spawn(async move {
-                    let result =
-                        tokio::task::spawn_blocking(move || permissions::resolve(uid, kernel_uid))
-                            .await
-                            .unwrap_or_else(|e| Err(format!("lookup task failed: {e}")));
+                    let result = lookup(LOOKUP_TIMEOUT, move || {
+                        permissions::resolve(uid, kernel_uid)
+                    })
+                    .await;
                     let input = Input::PermissionsRefreshed { uid, result };
                     let _ = events.send(Event::Input(input)).await;
                 });
@@ -521,6 +541,23 @@ fn try_queue(conn: Option<&Conn>, message: Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_lookup_that_hangs_is_reported_as_failed() {
+        let hung = lookup(std::time::Duration::from_millis(20), || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            Ok(crate::router::Permissions::default())
+        })
+        .await;
+        assert_eq!(hung.unwrap_err(), "account lookup timed out after 20ms");
+        let quick = lookup(LOOKUP_TIMEOUT, || Ok(crate::router::Permissions::default())).await;
+        assert!(quick.is_ok());
+        let failed = lookup(LOOKUP_TIMEOUT, || {
+            Err("group lookup failed for alice".into())
+        })
+        .await;
+        assert_eq!(failed.unwrap_err(), "group lookup failed for alice");
+    }
 
     #[test]
     fn socket_paths_follow_the_layout_under_the_run_dir() {

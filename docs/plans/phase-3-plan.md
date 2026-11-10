@@ -108,3 +108,16 @@ Choices not specified above, recorded as each section is done. Those that shape 
    - `end_session(session, reason, error)`, which idle release now uses as well;
    - `fail_session_requests_with`;
    - a shared `order_key` for kernel request IDs.
+
+### Section 3: removed accounts, failed lookups and the lookup timeout
+
+1. **When an account counts as removed.** The account had a username at its last lookup and the refresh finds no passwd entry. An account that never had one stays connected, with what it had (section 2 of register 26, item 22).
+2. **Removing an account:**
+   - one `agent-removed` audit record, naming the UID, the old username and the number of connections;
+   - every connection of the UID is closed, including one still on its first lookup, through the normal close path. That path cancels its calls at the servers and releases its subscriptions, and each connection gets its own `agent-closed` record;
+   - then the account's remaining sessions are ended. Nothing is answered, because no connection of the account is left to answer.
+3. **A failed refresh lookup**, including a timeout, writes a `permissions-lookup-failed` audit record and changes nothing else.
+4. **The timeout.**
+   - The driver's `LOOKUP_TIMEOUT` is 10 seconds, a compiled-in constant rather than a kernel.toml key, like the listing caps in register 26, item 8.
+   - It applies to the lookup at connect and to every refresh. The message is "account lookup timed out after 10s".
+   - A timed-out lookup keeps its blocking thread until NSS returns, and its result is discarded. Under a hung backend, each refresh cycle can add one such thread per account. Tokio's blocking pool is bounded, so the worst case is lookups queueing, not unbounded growth.

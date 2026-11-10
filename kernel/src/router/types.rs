@@ -287,6 +287,8 @@ pub enum AuditEvent {
     DuplicateName,
     NameCollision,
     PermissionsChanged,
+    PermissionsLookupFailed,
+    AgentRemoved,
 }
 
 impl AuditEvent {
@@ -312,6 +314,8 @@ impl AuditEvent {
             AuditEvent::DuplicateName => "duplicate-name",
             AuditEvent::NameCollision => "name-collision",
             AuditEvent::PermissionsChanged => "permissions-changed",
+            AuditEvent::PermissionsLookupFailed => "permissions-lookup-failed",
+            AuditEvent::AgentRemoved => "agent-removed",
         }
     }
 }

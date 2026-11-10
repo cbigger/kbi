@@ -16,8 +16,8 @@ use super::agent::AgentState;
 use super::errors::{permission_denied, unavailable};
 use super::requests::order_key;
 use super::{
-    AuditEvent, ConnId, Dest, Output, Permissions, Router, SessionId, SessionOwner, SessionTarget,
-    TimerId,
+    AuditEvent, CloseReason, ConnId, Dest, Output, Permissions, Router, SessionId, SessionOwner,
+    SessionTarget, TimerId,
 };
 use crate::jsonrpc::types::RequestId;
 use crate::mcp::protocol;
@@ -69,14 +69,28 @@ impl Router {
     /// permissions until the next cycle (Phase 3 plan, design call 3).
     pub(super) fn permissions_refreshed(&mut self, uid: u32, result: Result<Permissions, String>) {
         self.refreshing.remove(&uid);
-        let Ok(new) = result else {
-            return;
+        let new = match result {
+            Ok(new) => new,
+            Err(reason) => {
+                self.audit(
+                    AuditEvent::PermissionsLookupFailed,
+                    json!({ "uid": uid, "reason": reason, "kept": "current permissions" }),
+                );
+                return;
+            }
         };
         let old = self
             .agents
             .values()
             .find(|a| a.peer.uid == uid && a.state != AgentState::Resolving)
             .and_then(|a| a.permissions.clone());
+        // An account that had a passwd entry and has none now was removed
+        // (Phase 3 plan, design call 6).
+        if let Some(name) = old.as_ref().and_then(|o| o.username.clone()) {
+            if new.username.is_none() {
+                return self.remove_account(uid, &name);
+            }
+        }
         for agent in self.agents.values_mut() {
             if agent.peer.uid == uid && agent.state != AgentState::Resolving {
                 agent.permissions = Some(new.clone());
@@ -142,6 +156,35 @@ impl Router {
             ] {
                 self.notify(Dest::Agent(conn), method, None);
             }
+        }
+    }
+
+    /// The account was removed: close all its connections and sessions
+    /// (ADR-0009 d12).
+    fn remove_account(&mut self, uid: u32, username: &str) {
+        let conns: Vec<ConnId> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.peer.uid == uid)
+            .map(|(c, _)| *c)
+            .collect();
+        self.audit(
+            AuditEvent::AgentRemoved,
+            json!({ "uid": uid, "username": username, "connections": conns.len() }),
+        );
+        for conn in conns {
+            self.agent_closed(conn, CloseReason::Requested);
+            self.out.push(Output::CloseAgent { conn });
+        }
+        let sessions: Vec<(SessionId, String)> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.owner == SessionOwner::Agent(uid))
+            .map(|(id, s)| (*id, s.target.server().to_string()))
+            .collect();
+        for (session, server) in sessions {
+            let error = unavailable(&server, "the account was removed");
+            self.end_session(session, "account removed", error);
         }
     }
 
