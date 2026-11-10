@@ -29,6 +29,8 @@ pub fn shipped_catalog() -> Catalog {
                 let entry = CatalogEntry {
                     summary: Some(summary(name).to_string()).filter(|s| !s.is_empty()),
                     skill_uri: None,
+                    ring: 0,
+                    max_sessions: None,
                 };
                 (name.to_string(), entry)
             })

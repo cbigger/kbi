@@ -343,6 +343,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Phase 6 is the agent-gateway server and the kernel's profile request. The router holds `initialize` until the profile arrives, with a timeout and the fallback. | 0025 d5 |
 | Phase 10 is merged: logging into Phase 2, relayed cancellation into Phase 11. Phase 11 also advertises client capabilities per session. | 0025 d6, d7 |
 | Each phase starts with a plan document in `docs/plans/`, drawn from this register. | 0025 d9 |
+| Control sessions (ADR-0015 d9) are built in Phase 7, with the install-time listing-cache fill that first needs them. | Phase 2 plan |
 
 ## 24. Open items carried forward
 

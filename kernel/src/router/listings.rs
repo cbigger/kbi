@@ -79,7 +79,7 @@ impl Router {
     ) -> Result<SessionId, String> {
         let target = self.agent_target(conn, server)?;
         let uid = self.agents[&conn].peer.uid;
-        Ok(self.ensure_session(SessionOwner::Agent(uid), target))
+        self.ensure_session(SessionOwner::Agent(uid), target)
     }
 
     /// The session `conn`'s account already has for `server`, if any.

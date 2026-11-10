@@ -15,6 +15,8 @@ use crate::mcp::protocol;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SessionState {
+    /// The server is at its session cap; waiting for a slot (ADR-0007 d5).
+    WaitingForSlot,
     /// The driver is connecting the socket.
     Connecting,
     /// `initialize` sent; waiting for its response.
@@ -72,6 +74,12 @@ pub(super) struct Session {
     /// Requests waiting for the session to become ready. Their origins are
     /// recorded in the router's in-flight table.
     pub queued: Vec<Request>,
+    /// Bumped on every use; an idle timer for an older generation is stale.
+    pub generation: u64,
+    /// The router's use clock at the last use, for eviction order.
+    pub last_used: u64,
+    /// An idle timer is running for the current generation.
+    pub idle_armed: bool,
 }
 
 /// Client capabilities the kernel advertises to a server. Sampling,
@@ -82,45 +90,66 @@ fn client_capabilities(_owner: &SessionOwner) -> Value {
 }
 
 impl Router {
-    /// The session for (owner, target), opening one if none exists.
+    /// The session for (owner, target), opening one if none exists. Fails
+    /// while the target is cooling down after a failure (ADR-0007 d7).
     pub(super) fn ensure_session(
         &mut self,
         owner: SessionOwner,
         target: SessionTarget,
-    ) -> SessionId {
+    ) -> Result<SessionId, String> {
         let key = (owner.clone(), target.clone());
         if let Some(id) = self.session_index.get(&key) {
-            return *id;
+            return Ok(*id);
         }
+        if let Some(reason) = self.cooling(&owner, &target) {
+            return Err(reason);
+        }
+        // At the cap: evict the least recently used idle session, or wait
+        // for a slot (ADR-0007 d5).
+        if self.at_cap(&target) {
+            if let Some(victim) = self.lru_idle(target.server()) {
+                self.release_session(victim, "evicted for a new session (session cap)");
+            }
+        }
+        let waiting = self.at_cap(&target);
         let id = SessionId(self.next_session);
         self.next_session += 1;
         self.session_index.insert(key, id);
         self.audit(
             AuditEvent::SessionOpened,
-            json!({ "session": id.to_string(), "owner": owner_label(&owner), "target": target_label(&target) }),
+            json!({ "session": id.to_string(), "owner": owner_label(&owner), "target": target_label(&target), "waiting_for_slot": waiting }),
         );
         self.sessions.insert(
             id,
             Session {
                 owner,
                 target: target.clone(),
-                state: SessionState::Connecting,
+                state: if waiting {
+                    SessionState::WaitingForSlot
+                } else {
+                    SessionState::Connecting
+                },
                 revision: None,
                 server_info: Value::Null,
                 capabilities: Value::Null,
                 instructions: None,
                 queued: Vec::new(),
+                generation: 0,
+                last_used: 0,
+                idle_armed: false,
             },
         );
-        self.out.push(Output::OpenSession {
-            session: id,
-            target,
-        });
+        if !waiting {
+            self.out.push(Output::OpenSession {
+                session: id,
+                target,
+            });
+        }
         self.out.push(Output::StartTimer {
             timer: TimerId::Connect(id),
             after: self.settings.connect_timeout,
         });
-        id
+        Ok(id)
     }
 
     pub(super) fn session_connected(&mut self, session: SessionId) {
@@ -219,7 +248,10 @@ impl Router {
             AuditEvent::SessionReady,
             json!({ "session": session.to_string(), "server": server, "revision": PROTOCOL_VERSION }),
         );
+        let s = &self.sessions[&session];
+        self.backoff.remove(&(s.owner.clone(), s.target.clone()));
         self.flush_queue(session, queued);
+        self.check_idle(session);
     }
 
     /// Requests from a server to the kernel. Only `ping` is answered before
@@ -261,11 +293,20 @@ impl Router {
     }
 
     pub(super) fn connect_timeout(&mut self, session: SessionId) {
-        match self.sessions.get(&session) {
-            Some(s) if s.state != SessionState::Ready => {
-                self.session_failed(session, "connect timeout", true)
+        let Some(s) = self.sessions.get(&session) else {
+            return;
+        };
+        match s.state {
+            SessionState::Ready => {}
+            SessionState::WaitingForSlot => {
+                let server = s.target.server().to_string();
+                let reason = format!(
+                    "no free session: the {} sessions allowed to {server} are all busy",
+                    self.session_cap(&server)
+                );
+                self.session_failed(session, &reason, false);
             }
-            _ => {}
+            _ => self.session_failed(session, "connect timeout", true),
         }
     }
 
@@ -288,6 +329,15 @@ impl Router {
         if close {
             self.out.push(Output::CloseSession { session });
         }
+        // A session that never became ready cools its target down. A ready
+        // session that ends, and one that only waited for a slot, do not.
+        if matches!(
+            s.state,
+            SessionState::Connecting | SessionState::Initializing { .. }
+        ) {
+            self.record_failure(s.owner.clone(), s.target.clone(), reason);
+        }
+        self.promote_waiting(&s.target);
     }
 }
 

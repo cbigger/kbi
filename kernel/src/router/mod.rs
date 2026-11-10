@@ -10,6 +10,7 @@ mod agent;
 mod discovery;
 mod errors;
 mod instructions;
+mod lifecycle;
 mod listings;
 mod requests;
 mod resources;
@@ -46,6 +47,16 @@ pub const PROTOCOL_VERSION: &str = crate::mcp::protocol::MCP_PROTOCOL_VERSION;
 #[derive(Debug, Clone)]
 pub struct RouterSettings {
     pub connect_timeout: Duration,
+    /// Idle sessions are released after this (ADR-0007 d6).
+    pub idle_timeout: Duration,
+    /// Reconnect cool-down after a failure, doubling to the maximum
+    /// (ADR-0007 d7).
+    pub backoff_initial: Duration,
+    pub backoff_max: Duration,
+    /// Session caps per shared server: Rings 0 and 1, and Ring 2
+    /// (ADR-0007 d5).
+    pub max_sessions: u32,
+    pub max_sessions_ring2: u32,
     /// Separator and wire-name budget (ADR-0013 d8).
     pub wire: WireFormat,
     /// Scheme of the kernel's resource URIs (ADR-0013 d14).
@@ -56,6 +67,11 @@ impl From<&KernelConfig> for RouterSettings {
     fn from(c: &KernelConfig) -> Self {
         RouterSettings {
             connect_timeout: Duration::from_secs(c.connection.connect_timeout_secs),
+            idle_timeout: Duration::from_secs(c.connection.idle_timeout_secs),
+            backoff_initial: Duration::from_millis(c.connection.reconnect_backoff_initial_ms),
+            backoff_max: Duration::from_millis(c.connection.reconnect_backoff_max_ms),
+            max_sessions: c.connection.max_sessions_per_server,
+            max_sessions_ring2: c.connection.max_sessions_per_server_ring2,
             wire: c.routing.wire.clone(),
             resource_scheme: c.routing.resource_scheme.clone(),
         }
@@ -98,6 +114,11 @@ pub struct Router {
     agent_requests: HashMap<(ConnId, RequestId), RequestId>,
     /// (session, kernel progress token) → kernel ID (ADR-0007 d17).
     progress: HashMap<(SessionId, String), RequestId>,
+    /// Reconnect cool-downs, by session key (ADR-0007 d7).
+    backoff: HashMap<(SessionOwner, SessionTarget), lifecycle::Backoff>,
+    /// A logical clock for least-recently-used order; the router reads no
+    /// real clock.
+    use_clock: u64,
     next_session: u64,
     next_request: i64,
 }
@@ -118,6 +139,8 @@ impl Router {
             pending: Vec::new(),
             server_instructions: BTreeMap::new(),
             subscriptions: BTreeMap::new(),
+            backoff: HashMap::new(),
+            use_clock: 0,
             in_flight: HashMap::new(),
             agent_requests: HashMap::new(),
             progress: HashMap::new(),
@@ -190,6 +213,11 @@ impl Router {
     fn timer_fired(&mut self, timer: TimerId) {
         match timer {
             TimerId::Connect(session) => self.connect_timeout(session),
+            TimerId::Idle {
+                session,
+                generation,
+            } => self.idle_timer(session, generation),
+            TimerId::Backoff { owner, target } => self.backoff_over(owner, target),
         }
     }
 }

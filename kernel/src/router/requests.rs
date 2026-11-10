@@ -67,9 +67,14 @@ impl Router {
     /// For agent requests, a `_meta.progressToken` is replaced by a kernel
     /// token that is valid only on this session (ADR-0007 d17).
     pub(super) fn submit(&mut self, session: SessionId, mut request: Request, origin: Origin) {
-        let Some(s) = self.sessions.get_mut(&session) else {
+        let Some(ready) = self
+            .sessions
+            .get(&session)
+            .map(|s| s.state == SessionState::Ready)
+        else {
             return;
         };
+        self.touch(session);
         let kernel_id = request.id.clone();
         let mut agent_progress_token = None;
         let mut progress_key = None;
@@ -85,10 +90,9 @@ impl Router {
                 progress_key = Some(key);
             }
         }
-        let ready = s.state == SessionState::Ready;
         if ready {
             self.send(Dest::Session(session), Message::Request(request.clone()));
-        } else {
+        } else if let Some(s) = self.sessions.get_mut(&session) {
             s.queued.push(request.clone());
         }
         if let Some(key) = &progress_key {
@@ -359,6 +363,8 @@ impl Router {
                 }
             }
         }
+        // A cancelled request holds nothing open: the server owes no reply.
+        self.check_idle(session);
     }
 
     /// An agent connection closed: cancel everything it had in flight and
@@ -380,6 +386,12 @@ impl Router {
 
     /// A response from a server for a forwarded request.
     pub(super) fn route_server_response(&mut self, session: SessionId, resp: Response) {
+        self.deliver_server_response(session, resp);
+        // The last reply may leave the session idle (ADR-0007 d6).
+        self.check_idle(session);
+    }
+
+    fn deliver_server_response(&mut self, session: SessionId, resp: Response) {
         let drop = |r: &mut Router, reason: &str| {
             r.audit(
                 AuditEvent::ResponseDropped,

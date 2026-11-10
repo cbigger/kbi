@@ -33,6 +33,7 @@ fn catalog(servers: &[&str]) -> Catalog {
                 let entry = CatalogEntry {
                     summary: Some(format!("The {s} server.")),
                     skill_uri: None,
+                    ..CatalogEntry::default()
                 };
                 (s.to_string(), entry)
             })
@@ -140,7 +141,7 @@ fn server_init_ok(id: Value, version: &str) -> Message {
 /// Open a session outside `handle` and discard the outputs that opening it
 /// produced, as `handle` would have returned them to the driver.
 fn open(r: &mut Router, owner: SessionOwner, target: SessionTarget) -> SessionId {
-    let s = r.ensure_session(owner, target);
+    let s = r.ensure_session(owner, target).expect("not cooling down");
     r.out.clear();
     s
 }
@@ -363,7 +364,9 @@ fn closing_audits_and_forgets() {
 #[test]
 fn sessions_are_keyed_by_owner_and_target() {
     let mut r = router();
-    let a = r.ensure_session(SessionOwner::Agent(1000), installed("postgres"));
+    let a = r
+        .ensure_session(SessionOwner::Agent(1000), installed("postgres"))
+        .unwrap();
     let out = std::mem::take(&mut r.out);
     assert!(out.contains(&Output::OpenSession {
         session: a,
@@ -377,14 +380,19 @@ fn sessions_are_keyed_by_owner_and_target() {
 
     // Same owner and target: the same session, nothing new.
     assert_eq!(
-        r.ensure_session(SessionOwner::Agent(1000), installed("postgres")),
+        r.ensure_session(SessionOwner::Agent(1000), installed("postgres"))
+            .unwrap(),
         a
     );
     assert!(r.out.is_empty());
 
     // Another agent, or the kernel's control session: a separate session (ADR-0007 d1).
-    let b = r.ensure_session(SessionOwner::Agent(1001), installed("postgres"));
-    let c = r.ensure_session(SessionOwner::Control, installed("postgres"));
+    let b = r
+        .ensure_session(SessionOwner::Agent(1001), installed("postgres"))
+        .unwrap();
+    let c = r
+        .ensure_session(SessionOwner::Control, installed("postgres"))
+        .unwrap();
     assert!(a != b && b != c && a != c);
 }
 
@@ -526,7 +534,14 @@ fn connect_failure_fails_queued_requests_without_closing() {
     let e = &sent_to(&out, Dest::Agent(C1))[0];
     assert_eq!(e["id"], "q");
     assert_eq!(e["error"]["message"], "server postgres is unavailable");
-    // The next request opens a fresh session.
+    // After the cool-down, the next request opens a fresh session
+    // (ADR-0007 d7).
+    r.handle(Input::TimerFired {
+        timer: TimerId::Backoff {
+            owner: SessionOwner::Agent(1000),
+            target: installed("postgres"),
+        },
+    });
     let s2 = open(&mut r, SessionOwner::Agent(1000), installed("postgres"));
     assert_ne!(s, s2);
 }
@@ -2218,7 +2233,7 @@ fn disconnect_and_session_loss_release_subscriptions() {
         s,
         json!({"jsonrpc":"2.0","id":unsub["id"],"result":{}}),
     );
-    assert!(out.is_empty());
+    assert!(sent_to(&out, Dest::Agent(C1)).is_empty() && audits(&out).is_empty());
 
     agent_with(&mut r, C2, 1000, perms(&["notes"]));
     let out = request(
@@ -2338,4 +2353,312 @@ fn tier_and_catalog_changes_notify_initialized_agents() {
         catalog: catalog(&["postgres", "notes"]),
     });
     assert_eq!(notifications_to(&out, C1).len(), 3);
+}
+
+// ── Phase 2 §1: session lifecycle (ADR-0007 d5 to d7) ───────────────────────
+
+fn router_with(f: impl FnOnce(&mut RouterSettings)) -> Router {
+    let mut s = RouterSettings {
+        connect_timeout: Duration::from_secs(10),
+        ..RouterSettings::default()
+    };
+    f(&mut s);
+    Router::new(s)
+}
+
+/// The tools/call sent to a session in `out`, if any.
+fn sent_call(out: &[Output]) -> Option<(SessionId, Value)> {
+    out.iter().find_map(|o| match o {
+        Output::Send {
+            dest: Dest::Session(s),
+            message,
+        } => {
+            let v = message_value(message);
+            (v["method"] == "tools/call").then_some((*s, v))
+        }
+        _ => None,
+    })
+}
+
+/// Call postgres__query as `conn`, readying a new session if one opens.
+/// Returns the session and the call as the server received it.
+fn call_reaches(r: &mut Router, conn: ConnId, id: Value) -> (SessionId, Value) {
+    let out = call(r, conn, id, "postgres__query", json!({}));
+    if let Some((s, _)) = opened(&out) {
+        let flushed = make_ready(r, s);
+        return sent_call(&flushed).expect("flushed when ready");
+    }
+    sent_call(&out).expect("sent on a ready session")
+}
+
+fn reply(r: &mut Router, s: SessionId, call: &Value) -> Vec<Output> {
+    server_says(
+        r,
+        s,
+        json!({"jsonrpc":"2.0","id":call["id"],"result":{"content":[]}}),
+    )
+}
+
+fn idle_timer(out: &[Output]) -> Option<(TimerId, Duration)> {
+    out.iter().find_map(|o| match o {
+        Output::StartTimer {
+            timer: t @ TimerId::Idle { .. },
+            after,
+        } => Some((t.clone(), *after)),
+        _ => None,
+    })
+}
+
+fn closed(out: &[Output]) -> Vec<SessionId> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::CloseSession { session } => Some(*session),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Agents on uids 1000, 1001, … with access to postgres.
+fn postgres_agents(r: &mut Router, n: u64) -> Vec<ConnId> {
+    routes(r);
+    (0..n)
+        .map(|i| {
+            let conn = ConnId(10 + i);
+            agent_with(r, conn, 1000 + i as u32, perms(&["postgres"]));
+            conn
+        })
+        .collect()
+}
+
+#[test]
+fn idle_sessions_are_released_and_reopened_on_next_need() {
+    let mut r = router();
+    let (s, sent) = one_call_in_flight(&mut r);
+    let out = reply(&mut r, s, &sent);
+    let (timer, after) = idle_timer(&out).expect("idle timer once nothing is in flight");
+    assert_eq!(after, RouterSettings::default().idle_timeout);
+    let out = r.handle(Input::TimerFired { timer });
+    assert_eq!(closed(&out), vec![s]);
+    assert_eq!(audits(&out), vec![AuditEvent::SessionClosed]);
+    assert!(r.sessions.is_empty() && r.session_index.is_empty());
+
+    let out = call(&mut r, C1, json!("again"), "postgres__query", json!({}));
+    let (s2, _) = opened(&out).expect("a fresh session on next need");
+    assert_ne!(s, s2);
+}
+
+#[test]
+fn use_makes_a_running_idle_timer_stale() {
+    let mut r = router();
+    let (s, sent) = one_call_in_flight(&mut r);
+    let (stale, _) = idle_timer(&reply(&mut r, s, &sent)).unwrap();
+    let (_, second) = call_reaches(&mut r, C1, json!("b"));
+    let out = r.handle(Input::TimerFired { timer: stale });
+    assert!(closed(&out).is_empty(), "used since the timer started");
+    let (fresh, _) = idle_timer(&reply(&mut r, s, &second)).unwrap();
+    assert_ne!(fresh, TimerId::Connect(s));
+    let out = r.handle(Input::TimerFired { timer: fresh });
+    assert_eq!(closed(&out), vec![s]);
+}
+
+#[test]
+fn subscriptions_keep_a_session_open() {
+    let mut r = platform(&["notes"], "");
+    agent_with(&mut r, C1, 1000, perms(&["notes"]));
+    let s = ready_session(&mut r, "notes");
+    let uri = json!({"uri":"kbi://notes/file:///a"});
+    let out = request(&mut r, C1, json!(1), "resources/subscribe", uri.clone());
+    let sub = &requests_on(&out, s, "resources/subscribe")[0];
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":sub["id"],"result":{}}),
+    );
+    assert!(idle_timer(&out).is_none(), "subscribed: not idle");
+    let out = request(&mut r, C1, json!(2), "resources/unsubscribe", uri);
+    let unsub = &requests_on(&out, s, "resources/unsubscribe")[0];
+    let out = server_says(
+        &mut r,
+        s,
+        json!({"jsonrpc":"2.0","id":unsub["id"],"result":{}}),
+    );
+    assert!(idle_timer(&out).is_some());
+}
+
+#[test]
+fn a_cancelled_request_does_not_hold_a_session() {
+    let mut r = router();
+    let (s, _) = one_call_in_flight(&mut r);
+    let out = r.handle(Input::AgentMessage {
+        conn: C1,
+        message: msg(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a1"}}),
+        ),
+    });
+    let (timer, _) = idle_timer(&out).expect("idle: the server owes no reply");
+    assert_eq!(closed(&r.handle(Input::TimerFired { timer })), vec![s]);
+}
+
+#[test]
+fn the_cap_evicts_the_least_recently_used_idle_session() {
+    let mut r = router_with(|s| s.max_sessions = 2);
+    let a = postgres_agents(&mut r, 3);
+    let (s0, c) = call_reaches(&mut r, a[0], json!(1));
+    reply(&mut r, s0, &c);
+    let (s1, c) = call_reaches(&mut r, a[1], json!(1));
+    reply(&mut r, s1, &c);
+    // a[0] is used again, so s1 is now the least recently used.
+    let (_, c) = call_reaches(&mut r, a[0], json!(2));
+    reply(&mut r, s0, &c);
+
+    let out = call(&mut r, a[2], json!(1), "postgres__query", json!({}));
+    assert_eq!(closed(&out), vec![s1]);
+    assert!(opened(&out).is_some());
+    assert!(r.sessions.contains_key(&s0));
+}
+
+#[test]
+fn at_the_cap_a_new_session_waits_for_a_slot() {
+    let mut r = router_with(|s| s.max_sessions = 2);
+    let a = postgres_agents(&mut r, 3);
+    let (s0, busy) = call_reaches(&mut r, a[0], json!(1));
+    call_reaches(&mut r, a[1], json!(1));
+
+    let out = call(&mut r, a[2], json!(1), "postgres__query", json!({}));
+    assert!(opened(&out).is_none(), "no slot: waiting");
+    assert!(sent_to(&out, Dest::Agent(a[2])).is_empty());
+
+    // s0 finishes: it is released at once for the waiting session.
+    let out = reply(&mut r, s0, &busy);
+    assert_eq!(closed(&out), vec![s0]);
+    let (s2, _) = opened(&out).expect("the waiting session connects");
+    let flushed = make_ready(&mut r, s2);
+    assert!(sent_call(&flushed).is_some(), "its queued call is sent");
+}
+
+#[test]
+fn waiting_for_a_slot_times_out_without_cooling_down() {
+    let mut r = router_with(|s| s.max_sessions = 1);
+    let a = postgres_agents(&mut r, 2);
+    call_reaches(&mut r, a[0], json!(1));
+    call(&mut r, a[1], json!(1), "postgres__query", json!({}));
+    let waiting = r.session_index[&(SessionOwner::Agent(1001), installed("postgres"))];
+    let out = r.handle(Input::TimerFired {
+        timer: TimerId::Connect(waiting),
+    });
+    let e = reply_to(&out, a[1]);
+    assert!(e["error"]["data"]
+        .as_str()
+        .unwrap()
+        .contains("are all busy"));
+    // Not a server failure: the next request may try again at once.
+    let out = call(&mut r, a[1], json!(2), "postgres__query", json!({}));
+    assert!(sent_to(&out, Dest::Agent(a[1])).is_empty());
+    assert!(r.backoff.is_empty());
+}
+
+#[test]
+fn caps_follow_the_ring_and_the_approval() {
+    let mut r = router_with(|s| {
+        s.max_sessions = 1;
+        s.max_sessions_ring2 = 1;
+    });
+    let a = postgres_agents(&mut r, 3);
+    // The approval raises postgres to 3.
+    let mut c = catalog(&["core-fs", "github", "postgres"]);
+    c.servers.get_mut("postgres").unwrap().max_sessions = Some(3);
+    r.handle(Input::CatalogUpdated { catalog: c });
+    for conn in &a {
+        let out = call(&mut r, *conn, json!(1), "postgres__query", json!({}));
+        assert!(opened(&out).is_some());
+    }
+
+    let mut r = router_with(|s| {
+        s.max_sessions = 4;
+        s.max_sessions_ring2 = 1;
+    });
+    let a = postgres_agents(&mut r, 2);
+    let mut c = catalog(&["core-fs", "github", "postgres"]);
+    c.servers.get_mut("postgres").unwrap().ring = 2;
+    r.handle(Input::CatalogUpdated { catalog: c });
+    call_reaches(&mut r, a[0], json!(1));
+    let out = call(&mut r, a[1], json!(1), "postgres__query", json!({}));
+    assert!(opened(&out).is_none(), "Ring 2: one session");
+}
+
+#[test]
+fn per_agent_servers_are_not_capped() {
+    let mut r = router_with(|s| s.max_sessions = 1);
+    routes(&mut r);
+    for (i, user) in ["alice", "bob"].iter().enumerate() {
+        let p = Permissions {
+            username: Some(user.to_string()),
+            ..perms(&[])
+        };
+        let conn = ConnId(20 + i as u64);
+        agent_with(&mut r, conn, 1000 + i as u32, p);
+        let out = call(&mut r, conn, json!(1), "core-fs__read_file", json!({}));
+        assert!(opened(&out).is_some(), "{user} gets an instance");
+    }
+}
+
+#[test]
+fn a_failed_target_cools_down_doubling_until_it_succeeds() {
+    let mut r = router();
+    routes(&mut r);
+    agent_with(&mut r, C1, 1000, perms(&["postgres"]));
+    let fail = |r: &mut Router, id: Value| {
+        let out = call(r, C1, id, "postgres__query", json!({}));
+        let (s, _) = opened(&out).expect("an attempt");
+        r.handle(Input::SessionConnectFailed {
+            session: s,
+            reason: "Connection refused".into(),
+        })
+    };
+    let backoff_timer = |out: &[Output]| {
+        out.iter().find_map(|o| match o {
+            Output::StartTimer {
+                timer: t @ TimerId::Backoff { .. },
+                after,
+            } => Some((t.clone(), *after)),
+            _ => None,
+        })
+    };
+
+    let out = fail(&mut r, json!(1));
+    let (timer, after) = backoff_timer(&out).unwrap();
+    assert_eq!(after, Duration::from_secs(1));
+
+    // Cooling down: refused at once, with the last reason; nothing opened.
+    let out = call(&mut r, C1, json!(2), "postgres__query", json!({}));
+    assert!(opened(&out).is_none());
+    let data = reply_to(&out, C1)["error"]["data"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        data.contains("Connection refused") && data.contains("1 s"),
+        "{data}"
+    );
+
+    r.handle(Input::TimerFired { timer });
+    let out = fail(&mut r, json!(3));
+    let (timer, after) = backoff_timer(&out).unwrap();
+    assert_eq!(after, Duration::from_secs(2), "doubled");
+
+    r.handle(Input::TimerFired { timer });
+    call_reaches(&mut r, C1, json!(4));
+    assert!(r.backoff.is_empty(), "a success resets it");
+}
+
+#[test]
+fn a_ready_session_that_ends_does_not_cool_down() {
+    let mut r = router();
+    let (s, _) = one_call_in_flight(&mut r);
+    r.handle(Input::SessionClosed {
+        session: s,
+        reason: CloseReason::Eof,
+    });
+    let out = call(&mut r, C1, json!("next"), "postgres__query", json!({}));
+    assert!(opened(&out).is_some());
 }

@@ -104,6 +104,11 @@ pub struct CatalogEntry {
     /// The manifest's `skill://` resource. Defaults to
     /// `skill://<server>/SKILL.md`.
     pub skill_uri: Option<String>,
+    /// The server's ring; shipped servers are Ring 0. Ring 2 has a smaller
+    /// default session cap (ADR-0007 d5).
+    pub ring: u8,
+    /// A session cap raised by the server's approval record (ADR-0007 d5).
+    pub max_sessions: Option<u32>,
 }
 
 impl Catalog {
@@ -117,6 +122,14 @@ impl Catalog {
 pub enum TimerId {
     /// The session must be ready before this fires.
     Connect(SessionId),
+    /// The session has been idle since `generation`; release it if it still
+    /// is (ADR-0007 d6).
+    Idle { session: SessionId, generation: u64 },
+    /// A target's reconnect cool-down is over (ADR-0007 d7).
+    Backoff {
+        owner: SessionOwner,
+        target: SessionTarget,
+    },
 }
 
 /// Something that happened, delivered to the router.

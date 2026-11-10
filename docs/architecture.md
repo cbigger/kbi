@@ -2450,7 +2450,7 @@ Tested with deterministic router tests and hand-crafted socket peers.
 
 ### Phase 2: First End-to-End Path
 - One native test server, built on the `kbi-server` crate, under real systemd units.
-- Lifecycle: socket activation, lazy connect, control sessions, idle release, the session cap and the listing cache.
+- Lifecycle: socket activation, lazy connect, idle release, the session cap, reconnect backoff and the listing cache.
 - The kernel as `Type=notify`, with no required system servers.
 - The audit stream to the journal.
 - Failure reporting and `kbi server reset`.
@@ -2493,7 +2493,7 @@ The kernel side was built in Phase 1: the meta-tools, the no-argument view, `rea
 - **Registry:** quarantine validation and the catalog.
 - **Policy:** construction of unit and profile requests from approved values.
 - **CLI:** `kbi install`, `update` and `uninstall`; the review screen, including summaries, mapped names and plain-http warnings.
-- **Kernel:** listing-cache fill after install.
+- **Kernel:** listing-cache fill after install, over a control session (ADR-0015 d3, d9). Control sessions are built here, as their first use (Phase 2 plan).
 
 ### Phase 8: Transports and Egress
 - **Shim:**
