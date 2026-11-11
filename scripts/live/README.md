@@ -94,4 +94,4 @@ Closing a session to a server an agent lost is covered by the router tests until
 
 | Date | Host | systemd | Result |
 |---|---|---|---|
-| | | | |
+| 2026-11-10 | Debian 13 (trixie), disposable Qubes VM | not captured | 4 passed, 1 failed: `removed-account-disconnected`. The kernel removed the account (the audit check passed), but `kbi connect` did not exit while its stdin stayed open. Fixed in the CLI; re-run pending. |

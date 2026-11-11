@@ -135,3 +135,9 @@ Choices not specified above, recorded as each section is done. Those that shape 
 6. **Exec** is checked by `list_changed` only, until core-fs's gated tools arrive in Phase 5.
 7. **The audit check** wants at least four `permissions-changed` records (server grant and revoke, exec grant and revoke) and exactly one `agent-removed` since the run started.
 8. **Caveat, in the README:** the checks assume NSS reads `/etc/passwd` and `/etc/group` directly. A caching service such as nscd or sssd could delay changes past the waits.
+
+### Found by the first live run
+
+1. **`kbi connect` did not exit when the kernel closed its connection** while the client kept stdin open, which is what clients do. `tokio::io::stdin()` reads on a blocking thread, and the runtime, dropped normally at the end of `main`, waited for that read. The bridge was correct; the process lingered. This was a Phase 1 bug, missed because the Phase 1 test of "the bridge ends when the kernel closes" exercised the relay on in-memory streams, never the real stdin.
+2. **The fix.** `kbi_cli::run` runs the CLI on a current-thread runtime and shuts it down in the background, so process exit ends the blocked thread. This is now what ADR-0014 d1 requires: the bridge exits when either side closes.
+3. **The regression test**, `cli/tests/exit_with_stdin_open.rs`, makes stdin a pipe whose writer stays open and checks that `run` returns at once. It fails without the fix (checked) and passes with it.
