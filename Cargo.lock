@@ -324,10 +324,12 @@ name = "kbi-apply"
 version = "0.1.0"
 dependencies = [
  "kbi-apply-protocol",
+ "kbi-names",
  "kbi-server",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",

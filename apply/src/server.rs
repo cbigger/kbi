@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kbi_apply_protocol::{check, read_frame, write_frame, Channel, Envelope, FrameError, Reply};
+use kbi_apply_protocol::{
+    check, read_frame, write_frame, Channel, Envelope, FrameError, Reply, RequestType,
+};
 use serde_json::{json, Value};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Mutex;
@@ -18,6 +20,7 @@ use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 use crate::audit::AuditLog;
+use crate::outputs::{FileSpec, Outputs, Systemctl, Systemd};
 use crate::peer::{self, Peer, PeerRules};
 
 /// The longest an unprocessed message is quoted in the audit log.
@@ -29,6 +32,8 @@ pub struct ApplyConfig {
     pub state_dir: PathBuf,
     /// `/var/lib/kbi/audit/apply.log`.
     pub audit_log: PathBuf,
+    /// The only directories kbi-apply writes generated files under.
+    pub output_roots: Vec<PathBuf>,
     pub rules: PeerRules,
     /// Exit after this long with no connection; systemd starts kbi-apply
     /// again on the next one.
@@ -43,6 +48,11 @@ impl ApplyConfig {
         ApplyConfig {
             state_dir: PathBuf::from("/var/lib/kbi/apply"),
             audit_log: PathBuf::from("/var/lib/kbi/audit/apply.log"),
+            output_roots: vec![
+                PathBuf::from("/etc/systemd/system"),
+                PathBuf::from("/etc/kbi/generated"),
+                PathBuf::from("/etc/kbi/sampling"),
+            ],
             rules: PeerRules {
                 admin_uid: 0,
                 units_gid: peer::group_gid("kbi-apply-units"),
@@ -53,18 +63,70 @@ impl ApplyConfig {
     }
 }
 
-/// Handles checked requests. Later sections add each request type.
+/// What kbi-apply needs from the request types' renderers: the files a
+/// stored request produces, or why it no longer passes. The renderers are
+/// added in Phase 4a sections 3 and 4.
+pub trait Render: Send {
+    fn render(&self, kind: &str, request: &Value) -> Result<Vec<FileSpec>, Vec<String>>;
+}
+
+/// No renderers yet: every stored request is left in place.
+pub struct NoRenderers;
+
+impl Render for NoRenderers {
+    fn render(&self, kind: &str, _request: &Value) -> Result<Vec<FileSpec>, Vec<String>> {
+        Err(vec![format!(
+            "no renderer for {kind} requests in this build"
+        )])
+    }
+}
+
+/// Handles checked requests, one at a time.
 pub struct Handler {
-    #[allow(dead_code)]
-    config: ApplyConfig,
+    outputs: Outputs,
+    render: Box<dyn Render>,
 }
 
 impl Handler {
     fn handle(&mut self, request: &Envelope, _peer: &Peer) -> Reply {
-        Reply::rejected(vec![format!(
-            "{} requests are not available in this build yet",
-            request.kind.name()
-        )])
+        match request.kind {
+            RequestType::Rerender => self.rerender(),
+            other => Reply::rejected(vec![format!(
+                "{} requests are not available in this build yet",
+                other.name()
+            )]),
+        }
+    }
+
+    /// Re-apply every stored request through the current renderers
+    /// (ADR-0008 d15). A request that no longer passes keeps its existing
+    /// files and is reported; the others are brought up to date.
+    fn rerender(&mut self) -> Reply {
+        let records = match self.outputs.records() {
+            Ok(r) => r,
+            Err(e) => return Reply::rejected(vec![e]),
+        };
+        let mut rerendered = Vec::new();
+        let mut failed = Vec::new();
+        let mut notes = Vec::new();
+        for (key, record) in records {
+            let label = format!("{}/{}", key.kind, key.name);
+            match self.render.render(&key.kind, &record.request) {
+                Err(reasons) => failed.push(json!({ "record": label, "reasons": reasons })),
+                Ok(files) => match self.outputs.apply(&key, &record.request, files) {
+                    Ok(applied) => {
+                        notes.extend(applied.notes());
+                        rerendered.push(json!({ "record": label, "changed": applied.changed() }));
+                    }
+                    Err(e) => failed.push(json!({ "record": label, "reasons": [e] })),
+                },
+            }
+        }
+        Reply::accepted(Some(json!({
+            "rerendered": rerendered,
+            "failed": failed,
+            "notes": notes,
+        })))
     }
 }
 
@@ -148,7 +210,17 @@ async fn connection(shared: Arc<Shared>, channel: Channel, mut stream: UnixStrea
         };
         let (request, reply) = match check(&bytes, channel) {
             Ok(envelope) => {
-                let reply = shared.handler.lock().await.handle(&envelope, &peer);
+                let mut handler = shared.handler.lock().await;
+                // Nothing changes the host unless it can be recorded.
+                let reply = match shared.audit.writable() {
+                    Ok(()) => handler.handle(&envelope, &peer),
+                    Err(e) => {
+                        error!(error = %e, path = %shared.audit.path().display(), "the apply audit log cannot be written; refusing requests");
+                        Reply::rejected(vec![format!(
+                            "kbi-apply's audit log cannot be written ({e}); no request is carried out until it can"
+                        )])
+                    }
+                };
                 (envelope.body, reply)
             }
             Err(e) => (quote(&bytes), Reply::rejected(vec![e.to_string()])),
@@ -167,19 +239,42 @@ async fn accept(listener: &Option<UnixListener>) -> io::Result<UnixStream> {
     }
 }
 
-/// Serve requests on the `units` and `admin` sockets until idle.
+/// Serve requests on the `units` and `admin` sockets until idle, with the
+/// real systemd and the built-in renderers.
 pub async fn serve(
     units: Option<UnixListener>,
     admin: Option<UnixListener>,
     config: ApplyConfig,
 ) -> io::Result<()> {
+    serve_with(
+        units,
+        admin,
+        config,
+        Box::new(Systemctl),
+        Box::new(NoRenderers),
+    )
+    .await
+}
+
+/// [`serve`], with the systemd and renderers given. Tests record systemd
+/// calls instead of making them.
+pub async fn serve_with(
+    units: Option<UnixListener>,
+    admin: Option<UnixListener>,
+    config: ApplyConfig,
+    systemd: Box<dyn Systemd>,
+    render: Box<dyn Render>,
+) -> io::Result<()> {
+    let outputs = Outputs::new(
+        config.state_dir.clone(),
+        config.output_roots.clone(),
+        systemd,
+    );
     let shared = Arc::new(Shared {
         rules: config.rules.clone(),
         audit: AuditLog::new(config.audit_log.clone()),
         read_timeout: config.read_timeout,
-        handler: Mutex::new(Handler {
-            config: config.clone(),
-        }),
+        handler: Mutex::new(Handler { outputs, render }),
     });
     let mut connections = JoinSet::new();
     loop {

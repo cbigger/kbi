@@ -9,7 +9,8 @@
 //! (ADR-0026 d4; Phase 4 plan, design decision 8).
 
 pub mod audit;
+pub mod outputs;
 pub mod peer;
 pub mod server;
 
-pub use server::{serve, ApplyConfig};
+pub use server::{serve, serve_with, ApplyConfig, NoRenderers, Render};

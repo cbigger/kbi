@@ -148,6 +148,30 @@ Recorded as each section is done (docs/plans/README.md).
    - One JSON line per request: time (RFC 3339, UTC), socket, peer UID and PID, the request, accepted, reasons.
    - An unparseable message is quoted, lossily and up to 1 KiB, as `unparsed`.
    - The file is 0600 in a 0700 directory, opened append-only and with `O_NOFOLLOW`.
-   - **Open question:** if the log cannot be written, the full record is logged to the journal at error level, and the request's outcome stands. The alternative is to refuse every request while the audit log is unwritable. The proposal is to switch to refusing from section 2 on, when requests start changing the host.
+   - If the log cannot be written, the record is logged to the journal at error level. From section 2 on, no request is carried out while that is so (root's decision, 2026-11-11).
 9. **Placeholders.** Until later sections add them, every request type is rejected with "<type> requests are not available in this build yet". `--apply-records`, for `kbi-apply-boot.service`, is refused as an unsupported argument until Phase 4b.
 10. **Paths are parameters.** `ApplyConfig::installed()` holds the fixed paths, root as UID 0, and `kbi-apply-units` from NSS. The tests pass temporary paths and the test's own UID and GID (design decision 8).
+
+### 4a section 2: writing outputs
+
+1. **No unrecorded changes** (root's decision). Before a request is handled, the audit log is opened for appending. If that fails, the request is refused ("no request is carried out until it can"), and its record goes to the journal.
+2. **Records.**
+   - One file per request subject: `<state>/records/<kind>/<name>.json`, holding the accepted request and the `sha256` of each file written for it.
+   - The kind is the request type. The name must follow the server-name or username grammar, so a record path cannot leave the records directory.
+   - Records are 0600 in 0700 directories.
+3. **Output roots.** Generated files are written only under `/etc/systemd/system`, `/etc/kbi/generated` and `/etc/kbi/sampling`. Every target must be absolute, normalized and strictly inside a root, and all of a request's targets are checked before any is written. A recorded path is checked again before removal, so a corrupt record cannot reach outside. Packages and quarantine are handled separately, in section 5.
+4. **Foreign files.** A file kbi-apply did not record, found where it must write, is saved aside like a root edit before being replaced. A symlink at a target is replaced, not followed, and the symlink itself is what is saved.
+5. **Saved names.** `<file>.kbi-saved-<YYYYMMDDTHHMMSSZ>`, numbered if that name is taken.
+6. **Removal.**
+   - A file dropped from a request's output set, or recorded for a removed subject, is deleted if it still matches its hash.
+   - One root edited is saved aside instead of deleted, so an edit is never lost.
+   - A missing file is skipped. Empty directories are left in place.
+7. **Unchanged files** are not rewritten. A file is unchanged when it matches both its record and the new contents. `daemon-reload` runs once per request, and only if a file was written or removed.
+8. **The atomic write.**
+   - A temporary `.<name>.kbi-tmp-<pid>` in the destination directory, created exclusively with `O_NOFOLLOW`.
+   - The mode is set explicitly, whatever the umask. An optional group is set with `fchown`; the owner stays root.
+   - The file and the directory are synced. The temporary file is removed on failure.
+   - Missing parent directories are created with the file's directory mode: 0755 by default, 0700 for records.
+9. **Known limitation: partial failure.** A request's files are written one by one, and its record is stored after all of them. If a write fails part-way, the files already written are not in the record. The next apply treats them as foreign and saves them aside: nothing is lost, but they show up as saved files. Storing the record as each file is written would avoid this, and can be done if it proves to matter.
+10. **`rerender`** re-applies every stored request through the renderers, in record order. The reply is accepted and lists, in its result, the records re-rendered (with whether each changed), those that failed with their reasons, and notes on saved files. A record that fails keeps its files. The renderers sit behind an interface; until sections 3 and 4 there are none, so every stored record would be reported as failed.
+11. **`serve_with`** takes the systemd and the renderers, so the tests record `daemon-reload` instead of running it and use a test renderer. `serve` uses the real ones.

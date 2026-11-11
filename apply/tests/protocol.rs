@@ -4,8 +4,12 @@
 
 use std::time::Duration;
 
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use kbi_apply::outputs::{FileSpec, Outputs, RecordKey, Systemd};
 use kbi_apply::peer::PeerRules;
-use kbi_apply::{serve, ApplyConfig};
+use kbi_apply::{serve_with, ApplyConfig, NoRenderers, Render};
 use kbi_apply_protocol::{call, read_frame, Reply, MAX_MESSAGE};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
@@ -33,17 +37,47 @@ impl Running {
 }
 
 fn start(rules: PeerRules, idle_exit: Option<Duration>) -> Running {
+    start_with(rules, idle_exit, Box::new(NoRenderers), None)
+}
+
+/// The systemd stand-in: counts reloads.
+#[derive(Clone, Default)]
+struct Reloads(Arc<Mutex<u32>>);
+
+impl Systemd for Reloads {
+    fn daemon_reload(&mut self) -> Result<(), String> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+fn start_with(
+    rules: PeerRules,
+    idle_exit: Option<Duration>,
+    render: Box<dyn Render>,
+    seed: Option<&dyn Fn(&Path)>,
+) -> Running {
     let dir = tempfile::tempdir().unwrap();
+    if let Some(seed) = seed {
+        seed(dir.path());
+    }
     let units = UnixListener::bind(dir.path().join("units.sock")).unwrap();
     let admin = UnixListener::bind(dir.path().join("admin.sock")).unwrap();
     let config = ApplyConfig {
         state_dir: dir.path().join("state"),
         audit_log: dir.path().join("audit/apply.log"),
+        output_roots: vec![dir.path().join("units")],
         rules,
         idle_exit,
         read_timeout: Duration::from_secs(5),
     };
-    let task = tokio::spawn(serve(Some(units), Some(admin), config));
+    let task = tokio::spawn(serve_with(
+        Some(units),
+        Some(admin),
+        config,
+        Box::new(Reloads::default()),
+        render,
+    ));
     Running { dir, task }
 }
 
@@ -119,7 +153,7 @@ async fn several_requests_share_a_connection_and_an_oversized_one_ends_it() {
     let k = start(us(), None);
     let mut s = UnixStream::connect(k.admin()).await.unwrap();
     for _ in 0..2 {
-        let body = serde_json::to_vec(&json!({"type":"rerender"})).unwrap();
+        let body = serde_json::to_vec(&json!({"type":"remove-agent","user":"alice"})).unwrap();
         s.write_all(&(body.len() as u32).to_be_bytes())
             .await
             .unwrap();
@@ -162,7 +196,91 @@ async fn a_peer_the_socket_does_not_admit_is_refused_and_recorded() {
 async fn it_exits_when_idle() {
     let k = start(us(), Some(Duration::from_millis(200)));
     let r = call(&k.admin(), &json!({"type":"rerender"})).await.unwrap();
-    assert!(!r.accepted);
+    assert!(r.accepted, "nothing stored: nothing to do");
     let done = tokio::time::timeout(Duration::from_secs(5), k.task).await;
     assert!(done.expect("exits when idle").unwrap().is_ok());
+}
+
+/// Renders a `unit` record into one file whose contents are the request's
+/// `body`; refuses one whose `body` is "bad".
+struct TestRenderer;
+
+impl Render for TestRenderer {
+    fn render(&self, kind: &str, request: &Value) -> Result<Vec<FileSpec>, Vec<String>> {
+        let body = request["body"].as_str().unwrap_or_default();
+        if kind != "unit" || body == "bad" {
+            return Err(vec!["no longer passes the ring floor".into()]);
+        }
+        let name = request["server"].as_str().unwrap();
+        let path = request["dir"].as_str().unwrap();
+        Ok(vec![FileSpec::new(
+            Path::new(path).join(format!("kbi-mcp-{name}.service")),
+            format!("rendered {body}"),
+            0o644,
+        )])
+    }
+}
+
+#[tokio::test]
+async fn rerender_brings_records_up_to_date_and_leaves_failures_in_place() {
+    let seed = |dir: &Path| {
+        let units = dir.join("units");
+        std::fs::create_dir(&units).unwrap();
+        let mut out = Outputs::new(
+            dir.join("state"),
+            vec![units.clone()],
+            Box::new(Reloads::default()),
+        );
+        for (server, body) in [("good", "v2"), ("broken", "bad")] {
+            let key = RecordKey::new("unit", server).unwrap();
+            let request =
+                json!({"type":"unit","server":server,"body":body,"dir":units.to_str().unwrap()});
+            let file = FileSpec::new(
+                units.join(format!("kbi-mcp-{server}.service")),
+                "old template",
+                0o644,
+            );
+            out.apply(&key, &request, vec![file]).unwrap();
+        }
+    };
+    let k = start_with(us(), None, Box::new(TestRenderer), Some(&seed));
+    let r = call(&k.admin(), &json!({"type":"rerender"})).await.unwrap();
+    assert!(r.accepted);
+    let result = r.result.unwrap();
+    assert_eq!(
+        result["rerendered"],
+        json!([{"record":"unit/good","changed":true}])
+    );
+    assert_eq!(result["failed"][0]["record"], "unit/broken");
+    assert_eq!(
+        result["failed"][0]["reasons"][0],
+        "no longer passes the ring floor"
+    );
+    let units = k.dir.path().join("units");
+    assert_eq!(
+        std::fs::read_to_string(units.join("kbi-mcp-good.service")).unwrap(),
+        "rendered v2"
+    );
+    assert_eq!(
+        std::fs::read_to_string(units.join("kbi-mcp-broken.service")).unwrap(),
+        "old template",
+        "a request that no longer passes keeps its unit"
+    );
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn nothing_is_carried_out_while_the_audit_log_cannot_be_written() {
+    let k = start(us(), None);
+    // The log's directory becomes a file: nothing can be appended.
+    std::fs::create_dir_all(k.dir.path()).unwrap();
+    std::fs::write(k.dir.path().join("audit"), "not a directory").unwrap();
+    let r = call(&k.admin(), &json!({"type":"rerender"})).await.unwrap();
+    assert!(!r.accepted);
+    assert!(
+        r.reasons[0].contains("audit log cannot be written"),
+        "{:?}",
+        r.reasons
+    );
+    k.task.abort();
 }

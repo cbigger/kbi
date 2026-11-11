@@ -47,21 +47,31 @@ impl AuditLog {
         &self.path
     }
 
-    /// Append one record. The log is created 0600 in a 0700 directory, and
-    /// opened for appending only.
-    pub fn append(&self, record: &Value) -> io::Result<()> {
+    fn open(&self) -> io::Result<fs::File> {
         if let Some(dir) = self.path.parent() {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)?;
         }
-        let mut f = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)?;
+            .open(&self.path)
+    }
+
+    /// Whether a record could be appended now. kbi-apply refuses every
+    /// request while it cannot, rather than change the host unrecorded.
+    pub fn writable(&self) -> io::Result<()> {
+        self.open().map(drop)
+    }
+
+    /// Append one record. The log is created 0600 in a 0700 directory, and
+    /// opened for appending only.
+    pub fn append(&self, record: &Value) -> io::Result<()> {
+        let mut f = self.open()?;
         let mut line = serde_json::to_vec(record)?;
         line.push(b'\n');
         f.write_all(&line)
