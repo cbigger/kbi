@@ -303,3 +303,8 @@ def main(doc, setup, checks):
         print("kernel log: journalctl -u kbi-kernel.service; "
               f"core-fs: journalctl -u {CORE_FS}.service")
     sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    sys.exit("common.py holds the helpers the phase scripts share; "
+             "run phase2.py or phase3.py instead")
