@@ -191,6 +191,14 @@ def ensure_agent(name, groups=()):
     return Path(pwd.getpwnam(name).pw_dir)
 
 
+def install_file(src, dst):
+    """Copy `src` to `dst` through a temporary file and a rename. Writing over
+    a binary that is running fails with ETXTBSY; replacing it does not."""
+    tmp = dst.with_name(f".{dst.name}.new")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
 def install(bin_dir, kernel_settings):
     """Install the binaries, platform accounts, configuration and units, and
     start the kernel's sockets. `kernel_settings` overrides integer keys of
@@ -199,10 +207,12 @@ def install(bin_dir, kernel_settings):
         if not (bin_dir / name).exists():
             sys.exit(f"missing {bin_dir / name}: build with "
                      "cargo build --release -p kbi-kernel -p kbi-cli -p kbi-core-fs")
+    # A previous run leaves the kernel and core-fs running.
+    sh("systemctl", "stop", "kbi-kernel.service", "kbi-core-fs@*.service", check=False)
     os.makedirs("/usr/lib/kbi/servers", exist_ok=True)
-    shutil.copy2(bin_dir / "kbi-kernel", "/usr/lib/kbi/kbi-kernel")
-    shutil.copy2(bin_dir / "kbi-core-fs", "/usr/lib/kbi/servers/kbi-core-fs")
-    shutil.copy2(bin_dir / "kbi", "/usr/bin/kbi")
+    install_file(bin_dir / "kbi-kernel", Path("/usr/lib/kbi/kbi-kernel"))
+    install_file(bin_dir / "kbi-core-fs", Path("/usr/lib/kbi/servers/kbi-core-fs"))
+    install_file(bin_dir / "kbi", Path("/usr/bin/kbi"))
 
     # Neither directory exists on a stock Debian install until something uses it.
     for d in ("/etc/sysusers.d", "/etc/tmpfiles.d", str(UNITS)):
