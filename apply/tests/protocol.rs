@@ -67,6 +67,8 @@ fn start_with(
         state_dir: dir.path().join("state"),
         audit_log: dir.path().join("audit/apply.log"),
         output_roots: vec![dir.path().join("units")],
+        approvals_dir: dir.path().join("approvals"),
+        packages_dir: dir.path().join("packages"),
         rules,
         idle_exit,
         read_timeout: Duration::from_secs(5),
@@ -279,6 +281,71 @@ async fn nothing_is_carried_out_while_the_audit_log_cannot_be_written() {
     assert!(!r.accepted);
     assert!(
         r.reasons[0].contains("audit log cannot be written"),
+        "{:?}",
+        r.reasons
+    );
+    k.task.abort();
+}
+
+const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+const APPROVAL: &str = r#"
+server: postgres
+package: { version: 2.1.0, digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }
+ring: 1
+transport: socket
+network: { mode: direct, destinations: ["127.0.0.1/32"], ports: [5432] }
+limits: { memory: 1G, tasks: 64, cpu_quota: 50% }
+instancing: shared
+max_sessions: 4
+"#;
+
+#[tokio::test]
+async fn unit_requests_are_checked_against_roots_approval() {
+    let seed = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("approvals")).unwrap();
+        std::fs::write(dir.join("approvals/postgres.yaml"), APPROVAL).unwrap();
+        let bin = dir.join("packages/postgres").join(DIGEST).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("server"), "#!/bin/sh\n").unwrap();
+    };
+    let k = start_with(us(), None, Box::new(NoRenderers), Some(&seed));
+    let unit = json!({
+        "type": "unit", "server": "postgres", "ring": 1,
+        "package": {"version": "2.1.0", "digest": DIGEST},
+        "transport": "socket", "entry": "bin/server",
+        "network": {"mode": "direct", "ranges": ["127.0.0.1/32"], "ports": [5432]},
+        "limits": {"memory": 536870912u64, "tasks": 32, "cpu": 25},
+        "sessions": 4
+    });
+    let r = call(&k.units(), &unit).await.unwrap();
+    assert!(
+        r.reasons[0].contains("passes every check"),
+        "{:?}",
+        r.reasons
+    );
+
+    let mut wide = unit.clone();
+    wide["sessions"] = json!(16);
+    wide["network"]["ports"] = json!([5432, 22]);
+    let r = call(&k.units(), &wide).await.unwrap();
+    assert!(!r.accepted);
+    assert_eq!(r.reasons.len(), 2, "{:?}", r.reasons);
+
+    let mut unknown = unit.clone();
+    unknown["server"] = json!("github");
+    let r = call(&k.units(), &unknown).await.unwrap();
+    assert!(
+        r.reasons[0].contains("no usable approval record for github"),
+        "{:?}",
+        r.reasons
+    );
+
+    let mut traversal = unit.clone();
+    traversal["server"] = json!("../../etc/passwd");
+    let r = call(&k.units(), &traversal).await.unwrap();
+    assert!(
+        r.reasons[0].contains("server \"../../etc/passwd\""),
         "{:?}",
         r.reasons
     );

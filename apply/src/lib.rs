@@ -8,9 +8,12 @@
 //! temporary directories; the installed binary always uses the fixed paths
 //! (ADR-0026 d4; Phase 4 plan, design decision 8).
 
+pub mod approval;
 pub mod audit;
+pub mod checks;
 pub mod outputs;
 pub mod peer;
+pub mod requests;
 pub mod server;
 
 pub use server::{serve, serve_with, ApplyConfig, NoRenderers, Render};

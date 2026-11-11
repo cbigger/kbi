@@ -175,3 +175,45 @@ Recorded as each section is done (docs/plans/README.md).
 9. **Known limitation: partial failure.** A request's files are written one by one, and its record is stored after all of them. If a write fails part-way, the files already written are not in the record. The next apply treats them as foreign and saves them aside: nothing is lost, but they show up as saved files. Storing the record as each file is written would avoid this, and can be done if it proves to matter.
 10. **`rerender`** re-applies every stored request through the renderers, in record order. The reply is accepted and lists, in its result, the records re-rendered (with whether each changed), those that failed with their reasons, and notes on saved files. A record that fails keeps its files. The renderers sit behind an interface; until sections 3 and 4 there are none, so every stored record would be reported as failed.
 11. **`serve_with`** takes the systemd and the renderers, so the tests record `daemon-reload` instead of running it and use a test renderer. `serve` uses the real ones.
+
+### 4a section 3: typed requests and checks
+
+1. **Shapes.** `unit` and `per-agent-unit` share one shape. `home_access` is required for `per-agent-unit` and refused for `unit`. `profile` is the profile document of architecture.md section 5, plus `type`. `spec/apply-request-schema.json` describes all three. A test parses each of its examples through the strict Rust types and checks that every property the schema names is shown, so the schema cannot drift from the code unnoticed.
+2. **Bounds.**
+   - lists at most 64, strings at most 4,096 bytes, credentials at most 32, entry paths at most 255;
+   - memory 16 MiB to 1 TiB in bytes, tasks 1 to 65,536, CPU 1 to 10,000 percent, sessions 1 to 64;
+   - versions `[A-Za-z0-9._+~-]{1,64}`, digests `sha256:` and 64 lowercase hex digits.
+3. **Reserved environment keys:** `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `NOTIFY_SOCKET`, `CREDENTIALS_DIRECTORY`, `INVOCATION_ID`, `JOURNAL_STREAM`, `MAINPID`, the systemd `*_DIRECTORY` variables, and every key starting `LD_`, `LISTEN_`, `SYSTEMD_`, `WATCHDOG_` or `KBI_`.
+4. **Closed sets.**
+   - **Open question:** the additional syscall groups a request may name are an empty set for now. ADR-0008 asks for a closed set, and no package has needed one yet, so each group added later is a decision for root.
+   - Capabilities: `CAP_NET_BIND_SERVICE` only.
+5. **Ring floors.**
+   - Ring 2: no network, `socket` or `stdio` only, no syscall groups, home access read-only at most.
+   - **Open question:** capabilities are Ring 1 only, as ADR-0008 d1 says, so a Ring 0 package gets none either.
+   - The floors hold whatever the approval says.
+6. **Against the approval.**
+   - Ring, transport and package must equal the approval's, not merely stay within them. Ring 0 needs an approval that grants it.
+   - Instancing must match the request type.
+   - Direct ranges must lie within an approved destination, by CIDR. Ports must be approved. `resolver: system` needs it approved.
+   - Proxied hosts are matched by `host:port` against `hosts` and `auth_hosts`. A private destination must carry a range within its approved range.
+   - A path must equal an approved path or lie inside it; a sibling sharing a prefix is not inside. Read-only paths may fall under approved read-write ones.
+   - Capabilities, limits, the session cap and home access must stay within the approval. Memory (`1G`) and CPU (`50%`) are parsed from the approval, and an invalid approval value is reported.
+7. **Host state**, checked only when everything else passes:
+   - no symlink along a request path. Only existing prefixes are checked; a path need not exist;
+   - the entry must be a regular file at `<packages>/<server>/<digest>/<entry>`, with no symlink inside the package along the way.
+8. **Profiles.**
+   - The ring must equal the approval's. Sampling and elicitation are enabled only where approved.
+   - Per-tool `max_tokens` and `max_rounds` stay within the approval, and the profile's limits within the largest approved per-tool values.
+   - `max_concurrent` is 1 to 16.
+   - `tool_use_policy` must be `scope: own_only` and `cross_service: never`, fixed by ADR-0018 d11.
+   - `max_message_chars` is 1 to 1,000,000; a tool's purpose is at most 512 characters.
+   - Elicitation tools must be approved.
+9. **Approval records** are parsed strictly: an unknown field is named in the rejection, so a typo in root's record cannot silently change its meaning.
+   - a symlinked record is refused, and records are capped at 256 KiB;
+   - the record's `server` must match its file name;
+   - the server name is validated before the record's path is formed.
+10. **Bug found by the tests and fixed:** `Path::components` silently drops a `.` in the middle of a path, so `/srv/./x` passed the path grammar. Paths and entries are now checked as text, segment by segment.
+11. **Until section 4,** a `unit` or `profile` request that passes every check is answered "the request passes every check; rendering … arrives in Phase 4a section 4". Its outcome is a rejection, and it is audited.
+12. **Still to do:**
+    - `spec/sampling-profile-schema.json` is empty. The profile's shape is described in `apply-request-schema.json` for now.
+    - The `units/templates/*.template` files are Revision 2 relics (`DynamicUser=yes`, written by policy). Section 4 replaces them with compiled-in templates (ADR-0008 d6).

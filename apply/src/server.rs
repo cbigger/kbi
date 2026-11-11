@@ -19,9 +19,12 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
+use crate::approval::{self, Approval};
 use crate::audit::AuditLog;
+use crate::checks::{check_profile, check_unit};
 use crate::outputs::{FileSpec, Outputs, Systemctl, Systemd};
 use crate::peer::{self, Peer, PeerRules};
+use crate::requests::{parse, ProfileRequest, UnitRequest};
 
 /// The longest an unprocessed message is quoted in the audit log.
 const AUDIT_QUOTE: usize = 1024;
@@ -34,6 +37,10 @@ pub struct ApplyConfig {
     pub audit_log: PathBuf,
     /// The only directories kbi-apply writes generated files under.
     pub output_roots: Vec<PathBuf>,
+    /// Root's approval records: `/etc/kbi/approvals`.
+    pub approvals_dir: PathBuf,
+    /// Installed packages: `/var/lib/kbi/packages`.
+    pub packages_dir: PathBuf,
     pub rules: PeerRules,
     /// Exit after this long with no connection; systemd starts kbi-apply
     /// again on the next one.
@@ -53,6 +60,8 @@ impl ApplyConfig {
                 PathBuf::from("/etc/kbi/generated"),
                 PathBuf::from("/etc/kbi/sampling"),
             ],
+            approvals_dir: PathBuf::from("/etc/kbi/approvals"),
+            packages_dir: PathBuf::from("/var/lib/kbi/packages"),
             rules: PeerRules {
                 admin_uid: 0,
                 units_gid: peer::group_gid("kbi-apply-units"),
@@ -85,16 +94,62 @@ impl Render for NoRenderers {
 pub struct Handler {
     outputs: Outputs,
     render: Box<dyn Render>,
+    approvals_dir: PathBuf,
+    packages_dir: PathBuf,
 }
 
 impl Handler {
     fn handle(&mut self, request: &Envelope, _peer: &Peer) -> Reply {
         match request.kind {
             RequestType::Rerender => self.rerender(),
+            RequestType::Unit | RequestType::PerAgentUnit => self.unit(request),
+            RequestType::Profile => self.profile(request),
             other => Reply::rejected(vec![format!(
                 "{} requests are not available in this build yet",
                 other.name()
             )]),
+        }
+    }
+
+    /// The approval record of the server a request names, once the name is
+    /// known to be valid, so the record's path cannot leave its directory.
+    fn approval_for(&self, body: &Value) -> Result<Approval, Vec<String>> {
+        let server = body
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        kbi_names::validate_package_server_name(server)
+            .map_err(|e| vec![format!("server {server:?}: {e}")])?;
+        approval::load(&self.approvals_dir, server).map_err(|e| vec![e])
+    }
+
+    /// A `unit` or `per-agent-unit` request, checked in full.
+    fn unit(&mut self, request: &Envelope) -> Reply {
+        let checked = parse::<UnitRequest>(&request.body).and_then(|req| {
+            let approval = self.approval_for(&request.body)?;
+            check_unit(&req, request.kind, &approval, &self.packages_dir)
+        });
+        match checked {
+            Err(reasons) => Reply::rejected(reasons),
+            Ok(()) => Reply::rejected(vec![
+                "the request passes every check; rendering units arrives in Phase 4a section 4"
+                    .into(),
+            ]),
+        }
+    }
+
+    /// A `profile` request, checked in full.
+    fn profile(&mut self, request: &Envelope) -> Reply {
+        let checked = parse::<ProfileRequest>(&request.body).and_then(|req| {
+            let approval = self.approval_for(&request.body)?;
+            check_profile(&req, &approval)
+        });
+        match checked {
+            Err(reasons) => Reply::rejected(reasons),
+            Ok(()) => Reply::rejected(vec![
+                "the request passes every check; writing profiles arrives in Phase 4a section 4"
+                    .into(),
+            ]),
         }
     }
 
@@ -274,7 +329,12 @@ pub async fn serve_with(
         rules: config.rules.clone(),
         audit: AuditLog::new(config.audit_log.clone()),
         read_timeout: config.read_timeout,
-        handler: Mutex::new(Handler { outputs, render }),
+        handler: Mutex::new(Handler {
+            outputs,
+            render,
+            approvals_dir: config.approvals_dir.clone(),
+            packages_dir: config.packages_dir.clone(),
+        }),
     });
     let mut connections = JoinSet::new();
     loop {

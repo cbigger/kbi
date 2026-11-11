@@ -25,6 +25,7 @@ kbi-apply-protocol = { workspace = true }
 kbi-server = { workspace = true }
 kbi-names = { workspace = true }
 sha2 = { workspace = true }
+serde_yaml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
