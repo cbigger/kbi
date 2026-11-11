@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0026, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0027, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -260,7 +260,9 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Single-writer rule: the root CLI writes admin inputs, kbi-apply writes derived outputs, and MCP servers write only their own StateDirectory. No directory has two writers. | 0010 d1 and d2 |
 | The ownership table is in 0010 d3, with the core-fs drop-in row, 0016 d11 additions, and agent-gateway as the reader of `tiers.yaml` (0019 d11). It is kept machine-readable in `spec/`, and `kbi doctor` reports against it for information only. | 0010 d3 and d5 |
 | `/etc/kbi/servers/` is removed. Secrets are 0600 root, delivered only through LoadCredential, and the kernel cannot read them. | 0010 d4 |
-| The approval record holds the ring (optionally 0), network mode and destinations, paths, capabilities, sampling and elicitation scope, `package.version` and `package.digest`, `max_sessions`, `forward_roots`, `auth_hosts`, `instancing` and `home_access`. Private destinations are `{host, port, range}` entries. | 0002 d6, 0010 d6, 0007 d23, 0016 d5, 0020 d12, 0021 d9 |
+| The approval record holds the ring (optionally 0), network mode and destinations, paths, capabilities, sampling and elicitation scope, `package.version` and `package.digest`, `max_sessions`, `forward_roots`, `auth_hosts`, `instancing`, `home_access`, and the catalog fields `summary` and `skill_uri`, which the CLI fills from the registry's validation. Private destinations are `{host, port, range}` entries. | 0002 d6, 0010 d6, 0007 d23, 0016 d5, 0020 d12, 0021 d9, 0027 d2 |
+| kbi-apply parses no package-supplied YAML: no manifest, and nothing else read from a package or quarantine. It does parse root-authored records, including YAML approval records. | 0010 d7, 0027 d1 |
+| The kernel's catalog of installed servers is `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel), written by kbi-apply from approval records on every install, update and uninstall, with its entries checked. The kernel reads it at startup and on `server-changed`, checks it again (1 MiB cap, strict JSON, every entry, summaries sanitized), and keeps the catalog it has if the file is invalid. Notifications only trigger a re-read. | 0027 d3 to d6 |
 | Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. Install is an atomic rename to `packages/<name>/<digest>/` when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3 |
 | The registry validates manifests by reading quarantine directly by path, with no mount, and serves the read-only catalog (`search`, `get_manifest`, `list_installed`, skills). It no longer installs, updates or uninstalls. | 0010 d12, 0021 d2 |
 | The root CLI may connect directly to system-server sockets for install steps. | 0010 d13 |
@@ -377,6 +379,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - A minimum wire budget of 32 (ADR-0022).
 - `kbi server reset` as `reset-failed` alone; control sessions for Ring 0 listings; `dev.kbi/originalName` on every name; the `--run-dir` and `KBI_RUN_DIR` development flags (ADR-0026).
 - Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
+- kbi-apply parsing no YAML at all; the kernel learning installed servers by parsing manifests (ADR-0027).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).

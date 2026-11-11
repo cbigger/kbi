@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0026 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0027 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -25,6 +25,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **Verification results.** systemd behaviour verified on systemd 257. Shadow-utils is the default account back end, with userdb as an install-time option. The minimum wire budget is 34 (ADR-0022; 3.4, 6, 9.3, Appendix A).
 - **No per-tool permissions.** `tier1_gated` is removed from `tiers.yaml`. The compiled-in exec gate is the only tool-level gate (ADR-0023; 8).
 - **systemd-resolved is required.** Egress proxies resolve names only through its stub at `127.0.0.53`. Platform install checks for it and refuses without it (ADR-0024; 3.7, 3.8, Appendix A).
+- **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Phase plan after Phase 1.** Phase 1 built much of the later kernel work. Phase 3's control socket moves to Phase 4, platform install gets a home in Phase 4, Phase 10 is merged into Phases 2 and 11, and Phase 6 shrinks to the agent-gateway server (ADR-0025; 15).
 
@@ -1893,6 +1894,8 @@ instancing: shared                      # shared | per-agent (ADR-0020 d12)
 home_access: none                       # per-agent only
 max_sessions: 4
 forward_roots: false
+summary: "PostgreSQL query, schema inspection, and LLM-assisted analysis."   # from the review
+skill_uri: skill://postgres/SKILL.md    # both filled by the CLI from the registry (ADR-0027 d2)
 ```
 
 ### 10.2 Agent record
@@ -1956,12 +1959,13 @@ No directory has two writers. The table is kept machine-readable in `spec/file-o
 | `/var/lib/kbi/audit/apply.log` | kbi-apply | its own decisions | append-only | root |
 | Rotated tokens in a server's StateDirectory | shim | seed credential and refresh | seed hash | shim |
 | `/var/lib/kbi/kernel/listings/` | kernel | live listings | none | kernel |
+| `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel) | kbi-apply | approval records | entries checked by kbi-apply and again by the kernel | kernel (ADR-0027) |
 
 There is no `/etc/kbi/servers/`. Secrets are 0600 root inside 0700 directories and reach a server only through LoadCredential, which PID 1 reads as root. The kernel cannot read them (ADR-0010 d4).
 
 ### 10.4 Package format and handling
 
-A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-manifest.yaml` and the `SKILL.md` resource at its root. The CLI accepts compressed archives and decompresses them before handing them over. kbi-apply never decompresses and never parses YAML (ADR-0010 d7).
+A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-manifest.yaml` and the `SKILL.md` resource at its root. The CLI accepts compressed archives and decompresses them before handing them over. kbi-apply never decompresses and parses no package-supplied YAML; it reads root-authored records only (ADR-0010 d7, ADR-0027 d1).
 
 1. **Handover.** The CLI passes the archive to kbi-apply as an open file descriptor (SCM_RIGHTS), never as a path. kbi-apply computes its SHA-256 digest while reading.
 2. **Strict unpacking** into `/var/lib/kbi/quarantine/<digest>/`:
@@ -2671,5 +2675,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0024 | systemd-resolved is a platform requirement |
 | 0025 | The phase plan after Phase 1 |
 | 0026 | Decisions made while implementing Phases 1 and 2 |
+| 0027 | kbi-apply's YAML rule, and the kernel's generated catalog |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0026 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0027 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

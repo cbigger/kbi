@@ -1,7 +1,7 @@
 # Phase 4 Plan: kbi-apply
 
 Date: 2026-11-10
-Status: Draft for review
+Status: Approved 2026-11-11; Phase 4a in progress
 References: architecture.md sections 3.4, 3.10, 9, 10 and 15 (Phase 4); ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0020, ADR-0021, ADR-0022, ADR-0024, ADR-0025 d4
 
 ## Goal
@@ -91,20 +91,25 @@ Each half gets its own decisions log and live checks. The numbering stays Phase 
 
 ## Design decisions
 
-These two need root's decision:
+Decided 2026-11-11. Decisions 1 and 2 are recorded in ADR-0027; decisions 3 to 8 were accepted as proposed.
+
+These two needed root's decision:
 
 1. **Approval records and "kbi-apply parses no YAML".**
    - **The conflict.** ADR-0010 d7 says kbi-apply parses no YAML. Approval records are YAML (architecture.md 10.1), and kbi-apply must read them to check every request. The rule's purpose is to keep package-supplied YAML, which is untrusted, away from root's process. Approval records are written by root, but the YAML parser would still run in kbi-apply.
-   - **Recommendation:** approval records become TOML, like agent records. kbi-apply then parses no YAML at all, and both root-authored record types share a format. This needs an ADR, and changes architecture.md 10.1.
-   - **Alternative:** keep YAML and narrow the rule to "parses no package-supplied YAML".
+   - **Decided:** the rule is narrowed to "kbi-apply parses no package-supplied YAML". Approval records stay YAML: TOML or YAML for a root-authored record makes no difference to the threat (ADR-0027 d1).
 2. **How the kernel learns installed servers.**
    - **The gap.** The catalog needs, per installed server:
      - its summary and skill URI, from the manifest, which is world-readable;
      - its ring, session cap and instancing, from the approval record, which is 0600 root and unreadable to the kernel.
 
      The catalog must also survive kernel restarts, so a one-off notification is not enough.
-   - **Recommendation:** kbi-apply writes a generated catalog, `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel), derived from approvals and manifests, on every install, update and uninstall. The kernel reads it at startup and again on a server notification. It is a new derived output, owned by kbi-apply, so it needs an ADR and a new ownership-table row.
-   - **Alternative:** the kernel parses installed manifests itself and gets approval fields through notifications. That puts untrusted YAML into the kernel and loses approval fields across restarts.
+   - **Decided:** kbi-apply writes `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel) from approval records alone. Under decision 1 kbi-apply cannot read manifests, so the approval record gains `summary` and `skill_uri`, filled by the CLI from the registry's validation and approved by root in the review. How it is secured (ADR-0027 d3 to d6):
+     - one writer, root-run kbi-apply, with the atomic writer and a recorded hash;
+     - readable by the kernel only;
+     - every entry checked by kbi-apply before writing and by the kernel when reading, with a 1 MiB cap and strict JSON;
+     - an invalid file keeps the previous catalog;
+     - control-socket notifications only trigger a re-read and carry no data, and only uid 0 can send them.
 
 These are my calls unless you say otherwise:
 
@@ -113,4 +118,12 @@ These are my calls unless you say otherwise:
 5. **Fuzzing now means hostile fixtures in the test suite**: hostile request fields, hostile archives and malformed messages, run in CI. Coverage-guided fuzz targets, which need a nightly toolchain, are Phase 14.
 6. **Control-socket messages** are newline-delimited JSON, one-way and small: `agent-changed {user}`, `agent-removed {user}`, `server-changed {server}`. The kernel maps a user to a UID through NSS, off the router. `kbi agent refresh` sends `agent-changed` directly, since root can open the socket.
 7. **Shadow-utils is driven by its own tools**: `useradd`, `usermod`, `gpasswd`, `groupadd`, `userdel`. They are run by kbi-apply with fixed argument lists and validated names, never through a shell. Their own locking applies.
-8. **Testing without root.** Protocol, outputs, rendering and the tar reader are tested in the test suite against temporary directories, as with the kernel's driver. Their paths are parameters, not a running mode (ADR-0026 d4). Account back ends and platform install are checked live.
+8. **Testing without root.** kbi-apply runs as root and writes root-owned places. The test suite, CI and development sessions run as an ordinary user. So kbi-apply's functions take their target directories, and the UID treated as root on the admin socket, as parameters. The test suite points them at temporary directories and exercises the real code: protocol, request checks, rendering, atomic writes with hashes, and the tar reader against hostile archives. This is the same pattern as the kernel driver's `run_dir`, and not a running mode: the installed binary always uses the fixed paths and runs as root (ADR-0026 d4). What cannot be done unprivileged is checked live in the VM:
+   - creating accounts with `useradd` and `gpasswd`;
+   - root ownership of files (the tests check modes);
+   - `daemon-reload` against the real systemd;
+   - the sockets' peer rules end to end. The rule itself is tested as a function of UID and groups.
+
+## Decisions made during implementation
+
+Recorded as each section is done (docs/plans/README.md).
