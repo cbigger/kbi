@@ -1,0 +1,208 @@
+//! kbi-apply's request loop.
+//!
+//! Requests arrive on two sockets. Each connection's peer is checked
+//! against its socket's rule; each request is read, checked and answered in
+//! turn, and recorded in the audit log. Requests are handled one at a time
+//! across all connections, so host changes never interleave.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kbi_apply_protocol::{check, read_frame, write_frame, Channel, Envelope, FrameError, Reply};
+use serde_json::{json, Value};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tracing::{error, info, warn};
+
+use crate::audit::AuditLog;
+use crate::peer::{self, Peer, PeerRules};
+
+/// The longest an unprocessed message is quoted in the audit log.
+const AUDIT_QUOTE: usize = 1024;
+
+#[derive(Debug, Clone)]
+pub struct ApplyConfig {
+    /// Accepted requests and output hashes: `/var/lib/kbi/apply`.
+    pub state_dir: PathBuf,
+    /// `/var/lib/kbi/audit/apply.log`.
+    pub audit_log: PathBuf,
+    pub rules: PeerRules,
+    /// Exit after this long with no connection; systemd starts kbi-apply
+    /// again on the next one.
+    pub idle_exit: Option<Duration>,
+    /// A connection that sends nothing for this long is closed.
+    pub read_timeout: Duration,
+}
+
+impl ApplyConfig {
+    /// The configuration of an installed kbi-apply.
+    pub fn installed() -> Self {
+        ApplyConfig {
+            state_dir: PathBuf::from("/var/lib/kbi/apply"),
+            audit_log: PathBuf::from("/var/lib/kbi/audit/apply.log"),
+            rules: PeerRules {
+                admin_uid: 0,
+                units_gid: peer::group_gid("kbi-apply-units"),
+            },
+            idle_exit: Some(Duration::from_secs(60)),
+            read_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Handles checked requests. Later sections add each request type.
+pub struct Handler {
+    #[allow(dead_code)]
+    config: ApplyConfig,
+}
+
+impl Handler {
+    fn handle(&mut self, request: &Envelope, _peer: &Peer) -> Reply {
+        Reply::rejected(vec![format!(
+            "{} requests are not available in this build yet",
+            request.kind.name()
+        )])
+    }
+}
+
+struct Shared {
+    rules: PeerRules,
+    audit: AuditLog,
+    read_timeout: Duration,
+    handler: Mutex<Handler>,
+}
+
+impl Shared {
+    /// Record a request. A record that cannot be written goes to the
+    /// journal in full instead, so it is never lost silently.
+    fn audit(&self, channel: Channel, peer: &Peer, request: &Value, reply: &Reply) {
+        let record = AuditLog::record(
+            channel_name(channel),
+            peer.uid,
+            peer.pid,
+            request,
+            reply.accepted,
+            &reply.reasons,
+        );
+        if let Err(e) = self.audit.append(&record) {
+            error!(error = %e, record = %record, "cannot write the apply audit log");
+        }
+    }
+}
+
+fn channel_name(c: Channel) -> &'static str {
+    match c {
+        Channel::Units => "units",
+        Channel::Admin => "admin",
+    }
+}
+
+/// How an unprocessable message is quoted in the audit log.
+fn quote(bytes: &[u8]) -> Value {
+    let end = bytes.len().min(AUDIT_QUOTE);
+    json!({ "unparsed": String::from_utf8_lossy(&bytes[..end]) })
+}
+
+async fn send(stream: &mut UnixStream, reply: &Reply) -> io::Result<()> {
+    let body = serde_json::to_vec(reply)?;
+    write_frame(stream, &body)
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))
+}
+
+async fn connection(shared: Arc<Shared>, channel: Channel, mut stream: UnixStream) {
+    let peer = match peer::of(&stream) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "refusing a connection without peer credentials");
+            return;
+        }
+    };
+    if !shared.rules.allows(channel, &peer) {
+        let reply = Reply::rejected(vec![format!(
+            "uid {} may not use the {} socket",
+            peer.uid,
+            channel_name(channel)
+        )]);
+        shared.audit(channel, &peer, &Value::Null, &reply);
+        let _ = send(&mut stream, &reply).await;
+        return;
+    }
+    loop {
+        let frame = tokio::time::timeout(shared.read_timeout, read_frame(&mut stream)).await;
+        let bytes = match frame {
+            Err(_) | Ok(Ok(None)) => return,
+            Ok(Ok(Some(bytes))) => bytes,
+            Ok(Err(FrameError::Io(_))) => return,
+            Ok(Err(e)) => {
+                // Oversized or empty: answered, then the connection is
+                // closed, because the stream cannot be resynchronised.
+                let reply = Reply::rejected(vec![e.to_string()]);
+                shared.audit(channel, &peer, &Value::Null, &reply);
+                let _ = send(&mut stream, &reply).await;
+                return;
+            }
+        };
+        let (request, reply) = match check(&bytes, channel) {
+            Ok(envelope) => {
+                let reply = shared.handler.lock().await.handle(&envelope, &peer);
+                (envelope.body, reply)
+            }
+            Err(e) => (quote(&bytes), Reply::rejected(vec![e.to_string()])),
+        };
+        shared.audit(channel, &peer, &request, &reply);
+        if send(&mut stream, &reply).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn accept(listener: &Option<UnixListener>) -> io::Result<UnixStream> {
+    match listener {
+        Some(l) => l.accept().await.map(|(s, _)| s),
+        None => std::future::pending().await,
+    }
+}
+
+/// Serve requests on the `units` and `admin` sockets until idle.
+pub async fn serve(
+    units: Option<UnixListener>,
+    admin: Option<UnixListener>,
+    config: ApplyConfig,
+) -> io::Result<()> {
+    let shared = Arc::new(Shared {
+        rules: config.rules.clone(),
+        audit: AuditLog::new(config.audit_log.clone()),
+        read_timeout: config.read_timeout,
+        handler: Mutex::new(Handler {
+            config: config.clone(),
+        }),
+    });
+    let mut connections = JoinSet::new();
+    loop {
+        let idle = async {
+            match config.idle_exit {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            accepted = accept(&units) => {
+                let stream = accepted?;
+                connections.spawn(connection(shared.clone(), Channel::Units, stream));
+            }
+            accepted = accept(&admin) => {
+                let stream = accepted?;
+                connections.spawn(connection(shared.clone(), Channel::Admin, stream));
+            }
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            _ = idle, if connections.is_empty() => {
+                info!("idle; exiting until the next request");
+                return Ok(());
+            }
+        }
+    }
+}

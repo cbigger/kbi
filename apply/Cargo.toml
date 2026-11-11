@@ -1,0 +1,28 @@
+[package]
+name = "kbi-apply"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "kbi-apply: the only writer of derived host state, from typed requests (ADR-0008, ADR-0010)"
+
+[lib]
+name = "kbi_apply"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kbi-apply"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+libc = { workspace = true }
+kbi-apply-protocol = { workspace = true }
+kbi-server = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

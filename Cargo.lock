@@ -320,6 +320,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "kbi-apply"
+version = "0.1.0"
+dependencies = [
+ "kbi-apply-protocol",
+ "kbi-server",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "kbi-apply-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "kbi-cli"
 version = "0.1.0"
 dependencies = [

@@ -127,3 +127,27 @@ These are my calls unless you say otherwise:
 ## Decisions made during implementation
 
 Recorded as each section is done (docs/plans/README.md).
+
+### 4a section 1: the apply crate and its protocol
+
+1. **A shared protocol crate.** `crates/kbi-apply-protocol` holds framing, request types, envelope checks, replies and the client (`call`), for kbi-apply and the CLI. The CLI uses it from Phase 4b, when it gains its first apply commands.
+2. **Framing.** A 4-byte big-endian length, then JSON, at most 64 KiB. An empty or oversized message is answered with a rejection, and then the connection is closed, because the stream cannot be resynchronised. A truncated message closes the connection.
+3. **The envelope.**
+   - A request is a flat JSON object with a string `type`.
+   - Every string and every key is refused if it contains any Unicode control character (C0, DEL and C1), before the type is looked at.
+   - Each type's own fields are parsed strictly by that type's handler, from section 3 on.
+4. **Request types and sockets.** `units` takes `unit`, `per-agent-unit` and `profile`. `admin` takes `stage-package`, `install-package`, `apply-agent`, `remove-agent`, `uninstall-server` and `rerender`. A type sent to the wrong socket is rejected and audited.
+5. **Peer rules.**
+   - `admin` admits uid 0 only. `units` admits uid 0, or a member of `kbi-apply-units` by primary or supplementary group.
+   - Groups are read with `SO_PEERGROUPS`, the connected process's actual groups. Policy gets the group from `SupplementaryGroups=` in its unit, which an NSS lookup would not show. The constant (59, Linux's generic ABI) is defined locally.
+   - If `kbi-apply-units` does not exist, `units` admits only root.
+   - A refused peer gets one rejection naming its UID, recorded with no request.
+6. **One request at a time,** across all connections, so host changes never interleave. Several requests may share a connection and are answered in order.
+7. **Timeouts.** A connection that sends nothing for 30 seconds is closed. kbi-apply exits after 60 seconds with no connections, and systemd starts it again on the next one.
+8. **The audit log.**
+   - One JSON line per request: time (RFC 3339, UTC), socket, peer UID and PID, the request, accepted, reasons.
+   - An unparseable message is quoted, lossily and up to 1 KiB, as `unparsed`.
+   - The file is 0600 in a 0700 directory, opened append-only and with `O_NOFOLLOW`.
+   - **Open question:** if the log cannot be written, the full record is logged to the journal at error level, and the request's outcome stands. The alternative is to refuse every request while the audit log is unwritable. The proposal is to switch to refusing from section 2 on, when requests start changing the host.
+9. **Placeholders.** Until later sections add them, every request type is rejected with "<type> requests are not available in this build yet". `--apply-records`, for `kbi-apply-boot.service`, is refused as an unsupported argument until Phase 4b.
+10. **Paths are parameters.** `ApplyConfig::installed()` holds the fixed paths, root as UID 0, and `kbi-apply-units` from NSS. The tests pass temporary paths and the test's own UID and GID (design decision 8).

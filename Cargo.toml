@@ -1,11 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/kbi-apply-protocol",
     "crates/kbi-names",
     "crates/kbi-manifest",
     "crates/kbi-server",
     "crates/kbi-tiers",
     "kernel",
+    "apply",
     "cli",
     "servers/core-fs",
     "servers/policy",
@@ -39,3 +41,4 @@ kbi-names = { path = "crates/kbi-names" }
 kbi-manifest = { path = "crates/kbi-manifest" }
 kbi-server = { path = "crates/kbi-server" }
 kbi-tiers = { path = "crates/kbi-tiers" }
+kbi-apply-protocol = { path = "crates/kbi-apply-protocol" }
