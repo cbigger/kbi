@@ -55,6 +55,7 @@ On a failure, the script prints where to look: `journalctl -u kbi-kernel.service
 |---|---|---|---|
 | 2026-11-10 | Debian 13 (trixie), fresh disposable Qubes VM, clean release build | not captured | 11 passed, 0 failed (reported; the output was not kept) |
 | 2026-11-10 | Debian 13 (trixie), disposable Qubes VM, after the move to `common.py` | not captured | 11 passed, 0 failed (reported) |
+| 2026-11-10 | Debian 13 (trixie), disposable Qubes VM, with the `kbi connect` exit fix | not captured | 11 passed, 0 failed (reported) |
 
 ## Phase 3: `phase3.py`
 
@@ -94,4 +95,5 @@ Closing a session to a server an agent lost is covered by the router tests until
 
 | Date | Host | systemd | Result |
 |---|---|---|---|
-| 2026-11-10 | Debian 13 (trixie), disposable Qubes VM | not captured | 4 passed, 1 failed: `removed-account-disconnected`. The kernel removed the account (the audit check passed), but `kbi connect` did not exit while its stdin stayed open. Fixed in the CLI; re-run pending. |
+| 2026-11-10 | Debian 13 (trixie), disposable Qubes VM | not captured | 4 passed, 1 failed: `removed-account-disconnected`. The kernel removed the account (the audit check passed), but `kbi connect` did not exit while its stdin stayed open. Fixed in the CLI. |
+| 2026-11-10 | Debian 13 (trixie), disposable Qubes VM, with the `kbi connect` exit fix | not captured | 5 passed, 0 failed (reported) |

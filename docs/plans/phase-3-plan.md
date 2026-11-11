@@ -1,7 +1,7 @@
 # Phase 3 Plan: Identity and Permissions
 
 Date: 2026-11-10
-Status: Draft for review
+Status: Complete. The live checks passed on Debian 13 (scripts/live/README.md)
 References: architecture.md sections 9.5, 9.6 and 15 (Phase 3); ADR-0009 d9, d10, d12; ADR-0014 d6; ADR-0018 d16; ADR-0025 d3
 
 ## Goal

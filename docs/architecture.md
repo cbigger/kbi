@@ -154,6 +154,7 @@ kbi/
 │       │   ├── agent.rs                # agent connections and the agent-side handshake
 │       │   ├── session.rs              # server sessions and the server-side handshake
 │       │   ├── lifecycle.rs            # idle release, session cap, reconnect backoff
+│       │   ├── refresh.rs              # periodic re-resolution, revocation, removed accounts
 │       │   ├── requests.rs             # routing, ID rewriting, cancellation, progress
 │       │   ├── listings.rs             # paged fetches, refresh, list_changed fan-out
 │       │   ├── table.rs                # wire-name mapping and the routing table
@@ -297,7 +298,9 @@ kbi/
 │
 ├── cli/                                # the kbi command; each phase adds its commands
 │   ├── tests/end_to_end.rs             # client, bridge, kernel and servers in process
+│   ├── tests/exit_with_stdin_open.rs   # the bridge exits with its client's stdin still open
 │   └── src/
+│       ├── lib.rs                      # run(): the runtime, shut down without waiting on stdin
 │       ├── main.rs
 │       ├── connect.rs                  # kbi connect
 │       └── server.rs                   # kbi server reset (Phase 2); more server commands later
@@ -1821,7 +1824,7 @@ The kernel serves any peer that can connect to `kernel.sock`, meaning members of
 After kbi-apply applies an account change, it notifies the kernel on `/run/kbi/kernel-control.sock`. The kernel re-resolves that agent at once (ADR-0009 d12):
 - **Lost servers:** sessions to them are closed, and their in-flight requests fail.
 - **Listings:** `list_changed` notifications are sent to the agent.
-- **Revoked exec:** the agent's core-fs terminates running `execute_command` processes, and pending `write_file` calls fail.
+- **Revoked exec:** the kernel cancels the agent's in-flight `write_file` and `execute_command` calls, and the agent gets a permission error. Core-fs is sent `notifications/cancelled` and terminates the cancelled command's processes (Phase 5).
 - **Removed agent:** all its connections are closed.
 
 Changes root makes outside the CLI take effect at the next connection, on `kbi agent refresh <user>`, or after `policy_cache_ttl_secs`.
@@ -2445,6 +2448,8 @@ Milestone: a client runs `kbi connect`, reaches the kernel, and calls `tools/cal
 Peer credentials, the NSS lookup, root agents, same-UID access and several connections per agent were built in Phase 1. What remains needs no kbi-apply (ADR-0025):
 - Periodic re-resolution of connected agents' permissions every `policy_cache_ttl_secs`.
 - Revocation in the router: sessions to lost servers closed, `list_changed` sent, and removed accounts disconnected.
+
+**Complete.** The live checks, `scripts/live/phase3.py`, passed on Debian 13, with server and exec grants and revocations made with `gpasswd` and an account removed with `userdel` (`scripts/live/README.md`).
 
 ### Phase 4: kbi-apply
 - **Sockets:** admin and units, with `Sockets=`.

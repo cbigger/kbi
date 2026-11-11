@@ -454,6 +454,19 @@ Filled in while implementing Phases 1 and 2. They shape later phases but change 
 26. **Failure diagnosis** runs on connect failures. It uses systemd's `LoadUnit`, which needs no privilege, and gives up after 2 seconds. A server that dies before finishing `initialize` is reported as a closed session; its socket's failure is diagnosed on the next attempt.
 27. **Server cancellations:** `notifications/cancelled` from a server is dropped and audited until servers can send requests to the kernel (Phase 11).
 
+Filled in while implementing Phase 3 (docs/plans/phase-3-plan.md, decisions log):
+
+28. **Re-resolution** is per account (UID), with one refresh timer running while any agent is connected. An account is looked up once per cycle, never twice at a time, and every resolved connection of the account gets the result. Phase 4's control socket and `kbi agent refresh` use the same `RefreshPermissions` path for one account at once.
+29. **Every account lookup has a 10-second timeout** in the driver, a compiled-in constant. At connect, a failed or timed-out lookup refuses the connection. On a refresh, it keeps the current permissions, writes a `permissions-lookup-failed` audit record, and is retried on the next cycle.
+30. **Applying a change:**
+    - lost servers' sessions are closed, and their requests fail with -32003 "access to server X was revoked";
+    - revoked exec cancels the account's exec-gated calls, which are marked when routed: `notifications/cancelled` to core-fs, and -32003 "exec was revoked" to the agent. Core-fs terminates a cancelled command (Phase 5);
+    - a renamed account's per-agent sessions are closed with -32603 "the account was renamed";
+    - any change sends `tools`, `prompts` and `resources` `list_changed` to initialized connections and writes `permissions-changed`. An identical set does neither.
+31. **A waiting `list_namespace_tools`** is checked against current permissions when its listing arrives, so a namespace revoked meanwhile is not revealed.
+32. **Removal.** An account that had a username and now has no passwd entry is removed: one `agent-removed` record, every connection of the UID closed, its sessions ended.
+33. **`kbi connect` exits when either side closes, even with its stdin still open.** The CLI runs on a runtime shut down in the background, because Tokio's stdin reader holds a blocking thread that a normal runtime drop waits for.
+
 ## 27. Inconsistencies noticed while compiling (resolved)
 
 All four were decided after review:
