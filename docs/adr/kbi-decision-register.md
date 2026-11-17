@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0028, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0029, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -247,9 +247,12 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Requests are checked against the compiled-in ring floor and the approval record (or the agent record, for core-fs), and rejected in full if they exceed either, never clamped. | 0008 d4 |
 | The package digest must equal the approval's digest. | 0008 d5 |
 | Templates are compiled in. The renderer emits directives from code, with per-directive encoders (`%%`, `$$`, quoting, path re-checks). `ExecStart` is the package entry or `kbi-shim` and never has a prefix. The directive allow-list is removed. | 0008 d6 to d9 |
+| Encoders: command-line words, `Environment=` assignments and bind paths are always double-quoted, with `\` and `"` escaped and `%` as `%%`; `$` as `$$` on command lines only; `:` as `\:` in bind paths. Control characters are refused, never written. Template text may hold `%` only as `%i` or `%d`. Ranges are written in canonical form, sizes with a suffix when exact. | 0008 d8 as amended by 0029 d8 |
+| A package `entry` contains no `\`, `"` or `'`, which systemd refuses in an executable path. | 0008 d1 as amended by 0029 d3 |
 | Accepted requests and output hashes are stored in `/var/lib/kbi/apply/`. Writes are atomic with `O_NOFOLLOW`, then `daemon-reload`. A root-edited generated file is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Only recorded paths are deleted. | 0008 d12 to d14 |
-| `rerender` re-applies stored requests after an upgrade. A request that now fails leaves the old unit in place and is reported. | 0008 d15 |
-| `systemd-analyze verify` runs before install, and errors block it. CI runs golden-file, round-trip and fuzz tests on the renderer. | 0008 d16 and d17 |
+| `rerender` re-applies stored requests after an upgrade. A request that now fails leaves the old unit in place and is reported. New and stored requests take one path: a complete check (grammar, floor, current approval, host), rendering, verification, then writing. | 0008 d15, 0029 d11 |
+| `systemd-analyze verify` runs before install, on the units staged in a private directory. A failing exit, or any output naming a rendered unit (errors and warnings alike), blocks it; output about other units on the host is ignored. CI runs golden-file, round-trip and fuzz tests on the renderer, and lints and verifies the golden units. | 0008 d16 and d17 as amended by 0029 d9 |
+| A sampling profile is the checked request without its `type`, 0640 root:kbi-kernel. Without the `kbi-kernel` group, the request is refused. | 0010 d3, 0029 d10 |
 | Root's drop-ins are never read, touched or reacted to. `kbi server show --effective` and `kbi doctor` display them for visibility only. | 0008 d18 and d19 |
 | The unit sets `ProtectHome=no` and includes the home base directory (from `useradd` defaults) in `ReadWritePaths=`. | 0014 d14 |
 | Default `ReadWritePaths=/etc /var/lib/kbi /home` (shadow-utils); with userdb, narrowed to `/etc/userdb /etc/systemd/system /etc/kbi /var/lib/kbi /home`. `apply.toml` records `[accounts] backend`, default `shadow`. | 0022 d6 |
@@ -264,7 +267,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | The approval record holds the ring (optionally 0), network mode and destinations, paths, capabilities, sampling and elicitation scope, `package.version` and `package.digest`, `max_sessions`, `forward_roots`, `auth_hosts`, `instancing`, `home_access`, and the catalog fields `summary` and `skill_uri`, which the CLI fills from the registry's validation. Private destinations are `{host, port, range}` entries. | 0002 d6, 0010 d6, 0007 d23, 0016 d5, 0020 d12, 0021 d9, 0027 d2 |
 | kbi-apply parses no package-supplied YAML: no manifest, and nothing else read from a package or quarantine. It does parse root-authored records, including YAML approval records. | 0010 d7, 0027 d1 |
 | The kernel's catalog of installed servers is `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel), written by kbi-apply from approval records on every install, update and uninstall, with its entries checked. The kernel reads it at startup and on `server-changed`, checks it again (1 MiB cap, strict JSON, every entry, summaries sanitized), and keeps the catalog it has if the file is invalid. Notifications only trigger a re-read. | 0027 d3 to d6 |
-| Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. Install is an atomic rename to `packages/<name>/<digest>/` when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3 |
+| Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. Install is an atomic rename to `packages/<name>/<hex>/`, named by the digest's hex part (a `:` would break systemd's bind syntax), when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3, 0029 d2 |
+| Every installed server has a config file, `/etc/kbi/config/<server>/config`. The CLI writes it at install, empty when the package declares no keys, and every unit loads it with `LoadCredential=` and `KBI_CONFIG`. | 0010 d3 and d14 as amended by 0029 d1 |
 | The registry validates manifests by reading quarantine directly by path, with no mount, and serves the read-only catalog (`search`, `get_manifest`, `list_installed`, skills). It no longer installs, updates or uninstalls. | 0010 d12, 0021 d2 |
 | The root CLI may connect directly to system-server sockets for install steps. | 0010 d13 |
 | Install flow: stage, then validate in the registry, then root approves (writing approval and config), then install the package, then policy builds requests that kbi-apply checks, renders, verifies and writes (units, generated files, profile, group, socket enable), then the kernel is notified and fills its listing cache. | 0010 d14, 0015 d3 |
@@ -278,7 +282,11 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 |---|---|
 | Ring floors are compiled into kbi-apply. Every non-root server identity requires `ProtectSystem=strict`, `PrivateTmp=yes`, `RemoveIPC=yes`, `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`, plus `ProtectHome=yes` (shared; `tmpfs` when a path grant lies beneath `/home`, `/root` or `/run/user`) or `ProtectHome=tmpfs` (per-agent). Ring 2 adds: no network, empty capability set, strict syscall filter, `home_access` at most `read-only`. Ring 1 adds a syscall filter. Identity is the server's own account or the agent's account, not DynamicUser. | 0002 d5 as amended by 0008 d7, 0020 d6 and 0028 d2; Revision 2 section 3.5 |
 | Path grants are rendered as `BindPaths=` and `BindReadOnlyPaths=`. A directory the template would make inaccessible, with a grant at or beneath it, is hidden with an empty read-only tmpfs instead: `ProtectHome=tmpfs`, and at Ring 2 `TemporaryFileSystem=<directory>:ro` in place of its `InaccessiblePaths=` entry. | 0028 d1, d2 |
-| Proxied units use `RuntimeDirectory=kbi-mcp-<name>`, with the egress socket bound inside it. Egress sockets are `SocketMode=0666` inside a 0700 directory. | 0012 d1 |
+| Proxied units use `RuntimeDirectory=kbi-mcp-<name>`, with the egress socket bound inside it; a per-agent instance uses `kbi-mcp-<name>@%i`, its own. Egress sockets are `SocketMode=0666` inside a 0700 directory. | 0012 d1 as amended by 0029 d6 |
+| The Ring 0 package template has the identity floor and the network block, and no syscall filter. | 0029 d4 |
+| Syscall filters: Rings 1 and 2 allow `@system-service`; Ring 1 denies `@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged`; Ring 2 denies those and `@resources`. The set of additional syscall groups a request may name is empty. | 0029 d5 |
+| Per-agent template pairs `kbi-mcp-<name>@.{socket,service}`: state in `kbi/per-agent/<name>/%i` with `StateDirectoryMode=0700`. | 0020 d13, 0029 d6 |
+| Fixed template values: `MemoryHigh=` three quarters of the limit; `RestartSec=` 3 (Rings 0, 1) or 5 (Ring 2); at Ring 2, `StartLimitIntervalSec=60`, `StartLimitBurst=3` and `LimitNOFILE=256`; `PrivateDevices=` and `PrivateMounts=` at every ring; `IPAddressAllow=` never empty; units 0644. | 0029 d7 |
 | No `BindPaths=` with DynamicUser. This now applies only to the egress units, the remaining DynamicUser units. | 0012 d2, 0020 d7 |
 | Start-limit settings go in `[Unit]`. | 0012 d3 |
 | `SystemCallErrorNumber=EPERM` everywhere. Ring 2 `TasksMax` defaults to 64. No tmpfs over `/etc` at Ring 2. Ring 2 is tested with Node and Python. | 0012 d4 to d7 |
@@ -349,6 +357,10 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Phase 10 is merged: logging into Phase 2, relayed cancellation into Phase 11. Phase 11 also advertises client capabilities per session. | 0025 d6, d7 |
 | Each phase starts with a plan document in `docs/plans/`, drawn from this register. | 0025 d9 |
 | Control sessions (ADR-0015 d9) are built in Phase 7, with the install-time listing-cache fill that first needs them. | Phase 2 plan |
+| Per-agent template rendering is in Phase 4. Phase 9 keeps instances from agent records, home drop-ins, root-agent instances and kernel routing. | 0029 d14 |
+| Enabling server sockets at install and restarting on update are planned with the install flow in Phase 7. | 0029 d13 |
+| `shim.toml`, the HTTP request fields and `http-local` units are in Phase 8; `stdio` and `http-remote` units are rendered from Phase 4. | 0029 d12 |
+| `units/templates/` is removed with policy's `unit_gen.rs` in Phase 7. | 0029 d15 |
 
 ## 24. Open items carried forward
 
@@ -383,6 +395,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
 - kbi-apply parsing no YAML at all; the kernel learning installed servers by parsing manifests (ADR-0027).
 - Capabilities for Ring 1 only, read literally so that Ring 0 gets none; `ProtectHome=yes` for a shared server whose path grant lies beneath `/home`; `ReadWritePaths=` and `ReadOnlyPaths=` for path grants (ADR-0028).
+- A config file only for packages that declare keys; package directories named with the `sha256:` prefix; one runtime directory shared by every per-agent instance; per-agent template rendering in Phase 9; any `systemd-analyze verify` output at install, including other units', blocking the install (ADR-0029).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).

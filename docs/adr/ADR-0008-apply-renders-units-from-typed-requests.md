@@ -3,7 +3,7 @@
 Date: 2026-10-20
 Status: Proposed
 Superseded in part by: ADR-0020 (DynamicUser as a ring-floor element)
-Amended by: ADR-0009 (d10); ADR-0010 (d3, d12); ADR-0020 (d1, d3); ADR-0028 (d1)
+Amended by: ADR-0009 (d10); ADR-0010 (d3, d12); ADR-0020 (d1, d3); ADR-0028 (d1); ADR-0029 (d1, d8, d16)
 Supersedes: ADR-0002 decisions 4 and 5 (staged unit text and the directive allow-list); architecture.md Revision 2 section 3.5 ("Handling of staged requests" and the unit-file validation rules) and the `[staging]` table of section 6.1
 Amends: ADR-0002 decision 3 (kbi-apply verbs), ADR-0006 decision 2 (where unit generation lives), Revision 2 sections 2 (directory tree), 9 (filesystem layout) and 13 (Phase 3 and Phase 4)
 Source: audit findings A2, B10 and D4 (kbi-audit-2026-10-20.md), plus the unit-file injection defect in Part 1.3

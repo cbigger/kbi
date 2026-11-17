@@ -220,6 +220,8 @@ Recorded as each section is done (docs/plans/README.md).
 
 ### 4a section 4: rendering
 
+These decisions are recorded in **ADR-0029** (and ADR-0028 for path grants and Ring 0 capabilities), at root's instruction that every decision gets an ADR. The list below is the working record; where it and ADR-0029 differ, the ADR is right.
+
 **Root's decisions in the scope check** (2026-11-17):
 
 1. **Every server receives its config file.** Every unit loads `config` from `/etc/kbi/config/<server>/config` and sets `KBI_CONFIG=%d/config`. The CLI writes the file at every install (Phase 7), empty when the package declares no config keys; until then, root creates it, for example with `touch`. A missing file stops the unit (`status=243/CREDENTIALS`, tested on systemd 257), and an empty one works. No request field was added. For register section 26 at the end of the phase.

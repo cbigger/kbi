@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0028 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0029 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -28,6 +28,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Path grants and Ring 0 capabilities.** Path grants are binds. A shared server with a grant under a home directory gets `ProtectHome=tmpfs`, and Ring 2 hides a directory holding a grant with an empty tmpfs rather than making it inaccessible, so a grant beneath a hidden directory is not silently unreachable. Capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028; 3.4, 3.9).
+- **Decisions from rendering (Phase 4a section 4).** Every server has a config file; package directories are named by the digest's hex part; entries hold no quotes or backslashes; the Ring 0 template, syscall filters and fixed template values; how values are encoded; which `verify` output blocks an install; per-agent template rendering moves to Phase 4 (ADR-0029; 3.4, 3.7 to 3.11, 10, 15).
 - **Phase plan after Phase 1.** Phase 1 built much of the later kernel work. Phase 3's control socket moves to Phase 4, platform install gets a home in Phase 4, Phase 10 is merged into Phases 2 and 11, and Phase 6 shrinks to the agent-gateway server (ADR-0025; 15).
 
 ---
@@ -654,10 +655,10 @@ WantedBy=kbi.target
    - command lines use systemd quoting, with `%` written as `%%` and `$` as `$$`;
    - `Environment=` values are quoted;
    - paths are re-checked before emission;
-   - a control character, or a quote or backslash in an executable path (which systemd refuses), is refused rather than written.
+   - a control character, or a quote or backslash in an executable path (which systemd refuses), is refused rather than written (ADR-0029 d3, d8).
 
    `ExecStart` is always the package's entry file or `kbi-shim`, never with a prefix.
-5. **Verification.** `systemd-analyze verify` runs on the rendered units against the installed tree. A failure, or any warning about a rendered unit, blocks the install. Warnings about other units on the host are not kbi-apply's to judge and are ignored.
+5. **Verification.** `systemd-analyze verify` runs on the rendered units against the installed tree. A failure, or any warning about a rendered unit, blocks the install. Warnings about other units on the host are not kbi-apply's to judge and are ignored (ADR-0029 d9).
 6. **Writing.** Files are written atomically (`O_NOFOLLOW`, then rename), followed by `daemon-reload`. The accepted request and a hash of each written file are stored in `/var/lib/kbi/apply/`.
 7. **Root's changes.** A generated file that root edited is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Drop-ins kbi-apply did not write are never touched.
 8. **Re-rendering.** `rerender` re-applies all stored requests after a platform upgrade. A request that no longer passes leaves the old unit in place and is reported.
@@ -895,7 +896,7 @@ Its private-destination ranges come from the agent record.
 
 ### 3.7 Installed Server: Ring 1, socket transport, direct network
 
-This is the common desktop case: a database on `localhost`. The server runs as its own service account, `kbi-mcp-postgres`, which kbi-apply creates at install (ADR-0020 d2). Package files live in a root-owned, digest-named directory that the server cannot modify. Writable state is separate, owned by the account. The units below are exactly what kbi-apply renders for this request (`apply/tests/golden/`), with digests shortened here for readability. Every server receives its config file through `LoadCredential=`; the CLI writes it at install, empty when the package declares no keys.
+This is the common desktop case: a database on `localhost`. The server runs as its own service account, `kbi-mcp-postgres`, which kbi-apply creates at install (ADR-0020 d2). Package files live in a root-owned, digest-named directory that the server cannot modify. Writable state is separate, owned by the account. The units below are exactly what kbi-apply renders for this request (`apply/tests/golden/`), with digests shortened here for readability. Every server receives its config file through `LoadCredential=`; the CLI writes it at install, empty when the package declares no keys (ADR-0029 d1).
 
 ```ini
 # /etc/systemd/system/kbi-mcp-postgres.socket
@@ -1996,7 +1997,7 @@ A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-mani
    - **Limits:** 1 GiB total, 100,000 entries, 255-byte paths, depth 32.
    - **File creation:** every file is created with `openat` relative to a directory descriptor, with `O_NOFOLLOW`, `O_EXCL` and `O_CREAT`.
    - **Modes:** quarantine directories are 0755, so the registry reads staged packages directly. A staged package is readable by local users, by design (ADR-0021 d1 to d3).
-3. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part without `sha256:`, because a `:` would be read as a separator in systemd's bind directives. It is done only when the approval record names that digest. Quarantine entries that are not installed expire after 24 hours.
+3. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part without `sha256:`, because a `:` would be read as a separator in systemd's bind directives (ADR-0029 d2). It is done only when the approval record names that digest. Quarantine entries that are not installed expire after 24 hours.
 4. **Units** reference the digest directory directly; there is no `current` link. An update installs the new digest alongside the old one, re-renders, restarts, and then removes the old directory. A failed update leaves the old version running.
 
 ### 10.5 Install
@@ -2478,7 +2479,7 @@ Peer credentials, the NSS lookup, root agents, same-UID access and several conne
 
 ### Phase 4: kbi-apply
 - **Sockets:** admin and units, with `Sockets=`.
-- **Rendering:** typed request schemas; renderer with compiled-in templates and encoders; ring floors; checks against approval and agent records; verify at apply time.
+- **Rendering:** typed request schemas; renderer with compiled-in templates and encoders, for shared servers and the per-agent template pair (ADR-0029 d14); ring floors; checks against approval and agent records; verify at apply time.
 - **Outputs:** hashes, saved edits and `rerender`.
 - **Packages:** strict tar reader, quarantine and digest-bound install.
 - **Accounts:** userdb and shadow-utils back ends, record application, `kbi-apply-boot.service`, server accounts `kbi-mcp-<name>` (ADR-0020).
@@ -2505,7 +2506,9 @@ The kernel side was built in Phase 1: the meta-tools, the no-argument view, `rea
 ### Phase 7: Policy, Registry and Install Flow
 - **Registry:** quarantine validation and the catalog.
 - **Policy:** construction of unit and profile requests from approved values.
-- **CLI:** `kbi install`, `update` and `uninstall`; the review screen, including summaries, mapped names and plain-http warnings.
+- **CLI:** `kbi install`, `update` and `uninstall`; the review screen, including summaries, mapped names and plain-http warnings. The config file is written for every server, empty without keys (ADR-0029 d1).
+- **kbi-apply:** enabling a server's socket at install and restarting it on update (ADR-0029 d13).
+- **Removed:** policy's Revision 2 `unit_gen.rs`, together with `units/templates/` (ADR-0029 d15).
 - **Kernel:** listing-cache fill after install, over a control session (ADR-0015 d3, d9). Control sessions are built here, as their first use (Phase 2 plan).
 
 ### Phase 8: Transports and Egress
@@ -2518,12 +2521,12 @@ The kernel side was built in Phase 1: the meta-tools, the no-argument view, `rea
   - rotated tokens in StateDirectory.
 - **Egress:** server and agent instances, the address table, private-destination ranges, `auth_hosts`, and the sampling server's network from its approval. DNS goes only to the systemd-resolved stub (ADR-0024); the spike's resolver checks pass on a target host before this phase starts.
 - **Core-fs** proxied network mode.
+- **kbi-apply:** `shim.toml`, the HTTP fields of the unit request, and `http-local` units (ADR-0029 d12); egress instances and `egress.toml`.
 - **`kbi server auth`** with discovery.
 - Node and Python stdio servers tested at Ring 2.
 
 ### Phase 9: Per-agent Packages
-- Per-agent typed requests and template rendering (`kbi-mcp-<name>@`).
-- `home_access` binds.
+- `home_access` binds. The per-agent typed request and its template pair (`kbi-mcp-<name>@`) are rendered from Phase 4 (ADR-0029 d14).
 - Instances enabled and disabled from agent records.
 - Root-agent instances.
 - Kernel routing by (agent, server) for packages: catalog entries mark per-agent instancing, and the routing target follows.
@@ -2699,5 +2702,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0026 | Decisions made while implementing Phases 1 and 2 |
 | 0027 | kbi-apply's YAML rule, and the kernel's generated catalog |
 | 0028 | Path grants beneath hidden directories, and capabilities at Ring 0 |
+| 0029 | Decisions made while implementing Phase 4a section 4 (rendering) |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0028 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0029 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
