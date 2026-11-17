@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0027 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0028 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -27,6 +27,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **systemd-resolved is required.** Egress proxies resolve names only through its stub at `127.0.0.53`. Platform install checks for it and refuses without it (ADR-0024; 3.7, 3.8, Appendix A).
 - **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
+- **Path grants and Ring 0 capabilities.** Path grants are binds. A shared server with a grant under a home directory gets `ProtectHome=tmpfs`, and Ring 2 hides a directory holding a grant with an empty tmpfs rather than making it inaccessible, so a grant beneath a hidden directory is not silently unreachable. Capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028; 3.4, 3.9).
 - **Phase plan after Phase 1.** Phase 1 built much of the later kernel work. Phase 3's control socket moves to Phase 4, platform install gets a home in Phase 4, Phase 10 is merged into Phases 2 and 11, and Phase 6 shrinks to the agent-gateway server (ADR-0025; 15).
 
 ---
@@ -111,7 +112,8 @@ kbi/
 │   ├── security-model.md               # rings, threat model (non-root threats), same-UID access
 │   ├── packaging.md                    # package format: tar layout, manifest, SKILL.md
 │   ├── agent-integration.md            # kbi connect, KBI instructions, meta-tools, for client authors
-│   └── protocol-extensions.md          # dev.kbi/* _meta keys: relatedRequestId, originalName, originalUri
+│   ├── protocol-extensions.md          # dev.kbi/* _meta keys: relatedRequestId, originalName, originalUri
+│   └── notes/                          # notes for later versions; not decision records
 │
 ├── spec/
 │   ├── manifest-schema.json            # kbi-manifest.yaml
@@ -642,6 +644,8 @@ WantedBy=kbi.target
    - Ring 2 adds: no network, an empty capability set, the strict syscall filter, and `home_access` at most `read-only`.
    - Ring 1 adds a syscall filter.
    - Ring 0 for a package: only with a Ring 0 grant in the approval record.
+   - Capabilities come from the closed set, within the approval, at Ring 0 and Ring 1 (ADR-0028 d3).
+   - Path grants are rendered as `BindPaths=` and `BindReadOnlyPaths=`. A directory the template would make inaccessible, with a grant at or beneath it, is hidden with an empty read-only tmpfs instead: a shared server gets `ProtectHome=tmpfs`, and a Ring 2 server gets `TemporaryFileSystem=<directory>:ro` in place of that `InaccessiblePaths=` entry (ADR-0028 d1, d2).
 4. **Rendering.** Units are rendered from compiled-in templates. Templates decide which directives exist; fields only supply values, through per-directive encoders:
    - command lines use systemd quoting, with `%` written as `%%` and `$` as `$$`;
    - `Environment=` values are quoted;
@@ -1107,6 +1111,8 @@ Restart=on-failure
 RestartSec=5
 ```
 
+When a path grant lies beneath `/root`, `/boot` or `/srv`, that directory is mounted as an empty read-only tmpfs instead of being listed in `InaccessiblePaths=`, and the grant is bound into it (ADR-0028 d2).
+
 Ring 2 does not hide `/etc`. `ProtectSystem=strict` makes it read-only, and the server account cannot read anything that is not world-readable, including KBI's own 0600 files (ADR-0012 d6). Ring 2 is tested with real Node and Python stdio servers (ADR-0012 d7). How `TemporaryFileSystem=/var:ro` interacts with `StateDirectory=` and the package bind is a verification item (Appendix A).
 
 ### 3.10 Runtime directories and platform accounts
@@ -1292,7 +1298,7 @@ trust:
     extra_read_paths: []
     extra_write_paths: []
   home_access: none                     # per-agent only: none | read-only | read-write
-  capabilities: []                      # Linux capabilities requested (Ring 1 only)
+  capabilities: []                      # Linux capabilities requested (Rings 0 and 1, never Ring 2)
   syscall_extras: []                    # extra syscall groups from the closed set
 
 # ── Authentication (remote servers) ──────────────────────
@@ -2583,6 +2589,7 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 - At Ring 2, `TemporaryFileSystem=/var:ro` combined with `StateDirectory=`, the package bind, a static `User=` and `PrivateUsers=` behaves as intended (audit E, ADR-0012). **Verified** (ADR-0022).
 - systemd creates `StateDirectory=` with correct ownership for a static `User=`, including a kept directory from a previous account (ADR-0020). **Verified** (ADR-0022): ownership is adjusted recursively when the account changes.
 - Template units rendered into `/etc/systemd/system` with `User=%i` instantiate correctly for every username accepted under ADR-0011 d7 (ADR-0020). **Verified** for an ordinary username (ADR-0022). Other accepted forms remain.
+- Path grants beneath hidden directories (ADR-0028). The mechanisms were tested on scratch directories in the user manager. To confirm in the system manager: a shared server with `ProtectHome=tmpfs` and a bind beneath `/home`; a Ring 2 server with `TemporaryFileSystem=/srv:ro` and a bind beneath `/srv`; a Ring 2 bind beneath `/var`. To confirm in the system manager on the Phase 4 live run.
 - The effective authority of a root-run per-agent instance with an empty capability bounding set, `ProtectSystem=strict` and `ProtectHome=tmpfs` (ADR-0020).
 - A drop-in adding `IPAddressAllow=` to an egress unit with the deny table permits exactly the approved range (ADR-0021).
 - The sampling server's network drop-in works on top of the shipped unit, in both proxied and direct forms (ADR-0021).
@@ -2676,5 +2683,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0025 | The phase plan after Phase 1 |
 | 0026 | Decisions made while implementing Phases 1 and 2 |
 | 0027 | kbi-apply's YAML rule, and the kernel's generated catalog |
+| 0028 | Path grants beneath hidden directories, and capabilities at Ring 0 |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0027 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0028 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

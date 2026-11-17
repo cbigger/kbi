@@ -2,6 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
+Amended by: ADR-0028 (d6)
 Supersedes: `DynamicUser=yes` for installed servers and system servers (architecture.md Revision 2 and Revision 3, sections 3.3 and 3.7 to 3.9); "DynamicUser" as an element of the Ring 1 and Ring 2 floors (ADR-0002 d5 as carried by ADR-0008); Revision 3's treatment of per-agent instancing for packages as shipped-only
 Amends: ADR-0003 d6 (per-agent scoping extended to packages), ADR-0008 d1 and d3 (request fields and request types), ADR-0009 d14 to d16 (server accounts handled by the same back ends; system-server accounts in sysusers.d), ADR-0010 d3 and d16 (ownership table; uninstall), ADR-0011 d1 (per-agent socket directory), ADR-0012 d2 (scope of the `BindPaths=` rule)
 Source: design review following kbi-decision-register.md section 27, item 4

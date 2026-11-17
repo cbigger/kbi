@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0027, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0028, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -242,6 +242,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Sockets: `apply-units` (policy) and `apply-admin` (root CLI). The service declares `Sockets=` for both and dispatches by FD name. | 0009 d4, 0012 d12 |
 | Typed unit requests, with the field set shown in 0008 d1. Parsing is strict: unknown fields rejected, 64 KiB limit, no control characters. Socket units, core-fs drop-ins and egress units each have their own typed request. | 0008 d1 to d3 |
 | Ring 0 is accepted only with a Ring 0 grant in the approval record. Shipped system servers remain static units. | 0008 d1 |
+| Capabilities come from a closed, compiled-in set, within the approval, at Ring 0 and Ring 1. Ring 2 has none. | 0008 d1 as amended by 0028 d3 |
 | `paths` must be absolute and normalized, bounded only by the approval or agent record. | 0008 d1 |
 | Requests are checked against the compiled-in ring floor and the approval record (or the agent record, for core-fs), and rejected in full if they exceed either, never clamped. | 0008 d4 |
 | The package digest must equal the approval's digest. | 0008 d5 |
@@ -275,7 +276,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 
 | Decision | Source |
 |---|---|
-| Ring floors are compiled into kbi-apply. Every non-root server identity requires `ProtectSystem=strict`, `PrivateTmp=yes`, `RemoveIPC=yes`, `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`, plus `ProtectHome=yes` (shared) or `ProtectHome=tmpfs` (per-agent). Ring 2 adds: no network, empty capability set, strict syscall filter, `home_access` at most `read-only`. Ring 1 adds a syscall filter. Identity is the server's own account or the agent's account, not DynamicUser. | 0002 d5 as amended by 0008 d7 and 0020 d6; Revision 2 section 3.5 |
+| Ring floors are compiled into kbi-apply. Every non-root server identity requires `ProtectSystem=strict`, `PrivateTmp=yes`, `RemoveIPC=yes`, `NoNewPrivileges=yes` and `RestrictSUIDSGID=yes`, plus `ProtectHome=yes` (shared; `tmpfs` when a path grant lies beneath `/home`, `/root` or `/run/user`) or `ProtectHome=tmpfs` (per-agent). Ring 2 adds: no network, empty capability set, strict syscall filter, `home_access` at most `read-only`. Ring 1 adds a syscall filter. Identity is the server's own account or the agent's account, not DynamicUser. | 0002 d5 as amended by 0008 d7, 0020 d6 and 0028 d2; Revision 2 section 3.5 |
+| Path grants are rendered as `BindPaths=` and `BindReadOnlyPaths=`. A directory the template would make inaccessible, with a grant at or beneath it, is hidden with an empty read-only tmpfs instead: `ProtectHome=tmpfs`, and at Ring 2 `TemporaryFileSystem=<directory>:ro` in place of its `InaccessiblePaths=` entry. | 0028 d1, d2 |
 | Proxied units use `RuntimeDirectory=kbi-mcp-<name>`, with the egress socket bound inside it. Egress sockets are `SocketMode=0666` inside a 0700 directory. | 0012 d1 |
 | No `BindPaths=` with DynamicUser. This now applies only to the egress units, the remaining DynamicUser units. | 0012 d2, 0020 d7 |
 | Start-limit settings go in `[Unit]`. | 0012 d3 |
@@ -380,6 +382,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - `kbi server reset` as `reset-failed` alone; control sessions for Ring 0 listings; `dev.kbi/originalName` on every name; the `--run-dir` and `KBI_RUN_DIR` development flags (ADR-0026).
 - Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
 - kbi-apply parsing no YAML at all; the kernel learning installed servers by parsing manifests (ADR-0027).
+- Capabilities for Ring 1 only, read literally so that Ring 0 gets none; `ProtectHome=yes` for a shared server whose path grant lies beneath `/home`; `ReadWritePaths=` and `ReadOnlyPaths=` for path grants (ADR-0028).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).
