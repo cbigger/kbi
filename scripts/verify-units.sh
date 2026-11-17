@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Run systemd-analyze verify on every shipped unit against a staged root with
-# stub executables (ADR-0012 d20). systemd-analyze exits 0 on some warnings
-# (unknown keys, for example), so any output at all is treated as a failure.
-# Template units are verified through an instance named "ci".
+# Run systemd-analyze verify on every shipped unit, and on every unit kbi-apply
+# renders for its golden tests (apply/tests/golden/), against a staged root
+# with stub executables (ADR-0012 d20; architecture.md section 3 conventions).
+# systemd-analyze exits 0 on some warnings (unknown keys, for example), so any
+# output at all is treated as a failure. Template units are verified through
+# an instance named "ci".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,11 +21,13 @@ unitdir="$root/usr/lib/systemd/system"
 mkdir -p "$root/usr/lib/systemd" "$root/etc"
 cp -a /usr/lib/systemd/system "$root/usr/lib/systemd/"
 
-mapfile -t units < <(find units -maxdepth 2 -type f \( -name '*.service' -o -name '*.socket' -o -name '*.target' \) -not -path 'units/templates/*' | sort)
+mapfile -t units < <(find units apply/tests/golden -maxdepth 2 -type f \( -name '*.service' -o -name '*.socket' -o -name '*.target' \) | sort)
 for u in "${units[@]}"; do cp "$u" "$unitdir/"; done
 
 # Stub every executable named by ExecStart=.
-grep -h '^ExecStart=' "${units[@]}" | sed 's/^ExecStart=//; s/ .*//' | sort -u | while read -r exe; do
+# Rendered units quote the executable, so the quotes are removed first. It may
+# contain a space; no golden path contains a quote, an escape or a %.
+grep -h '^ExecStart=' "${units[@]}" | sed -E 's/^ExecStart=//; /^"/{s/^"([^"]*)".*/\1/;b}; s/ .*//' | sort -u | while read -r exe; do
     mkdir -p "$root$(dirname "$exe")"
     printf '#!/bin/sh\nexit 0\n' > "$root$exe"
     chmod 755 "$root$exe"

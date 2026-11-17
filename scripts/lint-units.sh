@@ -7,7 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 status=0
-mapfile -t files < <(find units -type f \( -name '*.service' -o -name '*.socket' -o -name '*.target' -o -name '*.conf' \) -not -path 'units/templates/*' | sort)
+# Shipped units, and the units kbi-apply renders for its golden tests.
+mapfile -t files < <(find units apply/tests/golden -type f \( -name '*.service' -o -name '*.socket' -o -name '*.target' -o -name '*.conf' \) | sort)
 
 for f in "${files[@]}"; do
     if grep -n '%I' "$f" >/dev/null; then

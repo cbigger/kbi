@@ -21,7 +21,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
 | Kernel: router and driver | Phases 1 to 3 complete: routing, names and URIs, listings and cache, tiers and meta-tools, lifecycle, logging, failure diagnosis, permission refresh and revocation | `kernel/`; architecture.md 2 (source tree), 7, 12, 13 |
 | `kbi` CLI | `connect` and `server reset` only | `cli/` |
 | core-fs | Read tools only: `read_file`, `list_directory`, SKILL.md | `servers/core-fs/` |
-| kbi-apply | Phase 4a sections 1 to 3; section 4 in progress | `apply/`, `crates/kbi-apply-protocol/` |
+| kbi-apply | Phase 4a sections 1 to 4 | `apply/`, `crates/kbi-apply-protocol/` |
 | Shared crates | `kbi-names`, `kbi-manifest`, `kbi-tiers`, `kbi-server`, `kbi-apply-protocol` | `crates/` |
 | policy, registry | Old Revision 2 code, compiled but not yet reworked | `servers/policy/`, `servers/registry/` |
 | agent-gateway, sampling | Empty placeholders | `servers/` |
@@ -34,7 +34,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
 
 ### 4a: kbi-apply's core
 
-- **Section 4, rendering:** see the handoff.
+- **Section 4, rendering:** done; its decisions are in the Phase 4 plan's log. Root's answers there also settle the syscall groups, Ring 0 capabilities (ADR-0028) and the package-directory naming.
 - **Section 5, packages:**
   - sources: ADR-0010 d7 to d11; ADR-0021 d1 to d3; architecture.md 10.4; register section 17;
   - write our own strict tar reader;
@@ -115,9 +115,9 @@ Each line names its sources. "Arch" means architecture.md.
 ## Known gaps and open items to carry
 
 - **Register section 24:** open items carried forward. Examples: sampling confirmation, whether budgets persist, and per-tool gates for write and exec.
-- **Open questions for root:**
-  - the syscall-group set and Ring 0 capabilities (Phase 4 plan, section 3 log, items 4 and 5);
-  - the package-directory naming (handoff).
+- **Settled in section 4** (Phase 4 plan, section 4 log): the syscall-group set stays empty; capabilities are refused at Ring 2 only (ADR-0028 d3); package directories are named by the digest's hex part.
+- **Direct-mode ports are not enforced by units.** See `docs/notes/firewall-and-direct-mode-ports.md` for a later firewall component.
+- **Carried from section 4:** `units/templates/` and policy's `unit_gen.rs` go together in Phase 7; enabling and restarting server units is to be planned with the install flow; `shim.toml` and the HTTP request fields are Phase 8.
 - **`spec/sampling-profile-schema.json` is empty.** Fill it by Phase 11.
 - **Appendix A:** what is verified and what is not.
   - Verified: template socket activation, per-agent socket directories, and most ADR-0022 items.

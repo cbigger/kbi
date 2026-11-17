@@ -19,12 +19,12 @@ use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
-use crate::approval::{self, Approval};
 use crate::audit::AuditLog;
-use crate::checks::{check_profile, check_unit};
-use crate::outputs::{FileSpec, Outputs, Systemctl, Systemd};
+use crate::layout::Layout;
+use crate::outputs::{Applied, Outputs, RecordKey, Systemctl, Systemd};
 use crate::peer::{self, Peer, PeerRules};
-use crate::requests::{parse, ProfileRequest, UnitRequest};
+use crate::render::{Render, Renderer};
+use crate::verify::{unit_files, SystemdAnalyze, Verify};
 
 /// The longest an unprocessed message is quoted in the audit log.
 const AUDIT_QUOTE: usize = 1024;
@@ -35,12 +35,8 @@ pub struct ApplyConfig {
     pub state_dir: PathBuf,
     /// `/var/lib/kbi/audit/apply.log`.
     pub audit_log: PathBuf,
-    /// The only directories kbi-apply writes generated files under.
-    pub output_roots: Vec<PathBuf>,
-    /// Root's approval records: `/etc/kbi/approvals`.
-    pub approvals_dir: PathBuf,
-    /// Installed packages: `/var/lib/kbi/packages`.
-    pub packages_dir: PathBuf,
+    /// Where everything else is: outputs, records root reads, packages.
+    pub layout: Layout,
     pub rules: PeerRules,
     /// Exit after this long with no connection; systemd starts kbi-apply
     /// again on the next one.
@@ -55,13 +51,7 @@ impl ApplyConfig {
         ApplyConfig {
             state_dir: PathBuf::from("/var/lib/kbi/apply"),
             audit_log: PathBuf::from("/var/lib/kbi/audit/apply.log"),
-            output_roots: vec![
-                PathBuf::from("/etc/systemd/system"),
-                PathBuf::from("/etc/kbi/generated"),
-                PathBuf::from("/etc/kbi/sampling"),
-            ],
-            approvals_dir: PathBuf::from("/etc/kbi/approvals"),
-            packages_dir: PathBuf::from("/var/lib/kbi/packages"),
+            layout: Layout::installed(),
             rules: PeerRules {
                 admin_uid: 0,
                 units_gid: peer::group_gid("kbi-apply-units"),
@@ -72,38 +62,36 @@ impl ApplyConfig {
     }
 }
 
-/// What kbi-apply needs from the request types' renderers: the files a
-/// stored request produces, or why it no longer passes. The renderers are
-/// added in Phase 4a sections 3 and 4.
-pub trait Render: Send {
-    fn render(&self, kind: &str, request: &Value) -> Result<Vec<FileSpec>, Vec<String>>;
-}
-
-/// No renderers yet: every stored request is left in place.
-pub struct NoRenderers;
-
-impl Render for NoRenderers {
-    fn render(&self, kind: &str, _request: &Value) -> Result<Vec<FileSpec>, Vec<String>> {
-        Err(vec![format!(
-            "no renderer for {kind} requests in this build"
-        )])
-    }
-}
-
 /// Handles checked requests, one at a time.
 pub struct Handler {
     outputs: Outputs,
     render: Box<dyn Render>,
-    approvals_dir: PathBuf,
-    packages_dir: PathBuf,
+    verify: Box<dyn Verify>,
+}
+
+/// What an applied request did, for the reply and the audit log.
+fn summary(key: &RecordKey, applied: &Applied) -> Value {
+    let paths =
+        |v: &[PathBuf]| -> Vec<String> { v.iter().map(|p| p.display().to_string()).collect() };
+    json!({
+        "record": format!("{}/{}", key.kind, key.name),
+        "written": paths(&applied.written),
+        "unchanged": paths(&applied.unchanged),
+        "removed": paths(&applied.removed),
+        "notes": applied.notes(),
+    })
 }
 
 impl Handler {
     fn handle(&mut self, request: &Envelope, _peer: &Peer) -> Reply {
         match request.kind {
             RequestType::Rerender => self.rerender(),
-            RequestType::Unit | RequestType::PerAgentUnit => self.unit(request),
-            RequestType::Profile => self.profile(request),
+            RequestType::Unit | RequestType::PerAgentUnit | RequestType::Profile => {
+                match self.apply(request.kind.name(), &request.body) {
+                    Ok((key, applied)) => Reply::accepted(Some(summary(&key, &applied))),
+                    Err(reasons) => Reply::rejected(reasons),
+                }
+            }
             other => Reply::rejected(vec![format!(
                 "{} requests are not available in this build yet",
                 other.name()
@@ -111,49 +99,26 @@ impl Handler {
         }
     }
 
-    /// The approval record of the server a request names, once the name is
-    /// known to be valid, so the record's path cannot leave its directory.
-    fn approval_for(&self, body: &Value) -> Result<Approval, Vec<String>> {
-        let server = body
+    /// Check and render a request, verify its units, then write its files
+    /// and store it. Nothing is written unless every step before passes.
+    fn apply(&mut self, kind: &str, request: &Value) -> Result<(RecordKey, Applied), Vec<String>> {
+        let files = self.render.render(kind, request)?;
+        // The renderer has checked the server name; the record key checks it again.
+        let server = request
             .get("server")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        kbi_names::validate_package_server_name(server)
-            .map_err(|e| vec![format!("server {server:?}: {e}")])?;
-        approval::load(&self.approvals_dir, server).map_err(|e| vec![e])
+        let key = RecordKey::new(kind, server).map_err(|e| vec![e])?;
+        self.verify.verify(&unit_files(&files))?;
+        let applied = self
+            .outputs
+            .apply(&key, request, files)
+            .map_err(|e| vec![e])?;
+        Ok((key, applied))
     }
 
-    /// A `unit` or `per-agent-unit` request, checked in full.
-    fn unit(&mut self, request: &Envelope) -> Reply {
-        let checked = parse::<UnitRequest>(&request.body).and_then(|req| {
-            let approval = self.approval_for(&request.body)?;
-            check_unit(&req, request.kind, &approval, &self.packages_dir)
-        });
-        match checked {
-            Err(reasons) => Reply::rejected(reasons),
-            Ok(()) => Reply::rejected(vec![
-                "the request passes every check; rendering units arrives in Phase 4a section 4"
-                    .into(),
-            ]),
-        }
-    }
-
-    /// A `profile` request, checked in full.
-    fn profile(&mut self, request: &Envelope) -> Reply {
-        let checked = parse::<ProfileRequest>(&request.body).and_then(|req| {
-            let approval = self.approval_for(&request.body)?;
-            check_profile(&req, &approval)
-        });
-        match checked {
-            Err(reasons) => Reply::rejected(reasons),
-            Ok(()) => Reply::rejected(vec![
-                "the request passes every check; writing profiles arrives in Phase 4a section 4"
-                    .into(),
-            ]),
-        }
-    }
-
-    /// Re-apply every stored request through the current renderers
+    /// Re-apply every stored request through the current renderers. Each is
+    /// checked again against the current ring floors and approval records
     /// (ADR-0008 d15). A request that no longer passes keeps its existing
     /// files and is reported; the others are brought up to date.
     fn rerender(&mut self) -> Reply {
@@ -166,15 +131,12 @@ impl Handler {
         let mut notes = Vec::new();
         for (key, record) in records {
             let label = format!("{}/{}", key.kind, key.name);
-            match self.render.render(&key.kind, &record.request) {
+            match self.apply(&key.kind, &record.request) {
                 Err(reasons) => failed.push(json!({ "record": label, "reasons": reasons })),
-                Ok(files) => match self.outputs.apply(&key, &record.request, files) {
-                    Ok(applied) => {
-                        notes.extend(applied.notes());
-                        rerendered.push(json!({ "record": label, "changed": applied.changed() }));
-                    }
-                    Err(e) => failed.push(json!({ "record": label, "reasons": [e] })),
-                },
+                Ok((_, applied)) => {
+                    notes.extend(applied.notes());
+                    rerendered.push(json!({ "record": label, "changed": applied.changed() }));
+                }
             }
         }
         Reply::accepted(Some(json!({
@@ -295,34 +257,37 @@ async fn accept(listener: &Option<UnixListener>) -> io::Result<UnixStream> {
 }
 
 /// Serve requests on the `units` and `admin` sockets until idle, with the
-/// real systemd and the built-in renderers.
+/// real systemd, the built-in renderers and `systemd-analyze verify`.
 pub async fn serve(
     units: Option<UnixListener>,
     admin: Option<UnixListener>,
     config: ApplyConfig,
 ) -> io::Result<()> {
+    let render = Box::new(Renderer::new(config.layout.clone()));
     serve_with(
         units,
         admin,
         config,
         Box::new(Systemctl),
-        Box::new(NoRenderers),
+        render,
+        Box::new(SystemdAnalyze),
     )
     .await
 }
 
-/// [`serve`], with the systemd and renderers given. Tests record systemd
-/// calls instead of making them.
+/// [`serve`], with systemd, the renderers and the verifier given. Tests
+/// record systemd calls instead of making them.
 pub async fn serve_with(
     units: Option<UnixListener>,
     admin: Option<UnixListener>,
     config: ApplyConfig,
     systemd: Box<dyn Systemd>,
     render: Box<dyn Render>,
+    verify: Box<dyn Verify>,
 ) -> io::Result<()> {
     let outputs = Outputs::new(
         config.state_dir.clone(),
-        config.output_roots.clone(),
+        config.layout.output_roots(),
         systemd,
     );
     let shared = Arc::new(Shared {
@@ -332,8 +297,7 @@ pub async fn serve_with(
         handler: Mutex::new(Handler {
             outputs,
             render,
-            approvals_dir: config.approvals_dir.clone(),
-            packages_dir: config.packages_dir.clone(),
+            verify,
         }),
     });
     let mut connections = JoinSet::new();

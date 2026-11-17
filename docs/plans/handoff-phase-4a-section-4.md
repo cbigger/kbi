@@ -2,6 +2,8 @@
 
 Date: 2026-11-17
 For: the next session, which picks up mid-phase with no conversation history.
+**Status: section 4 is done.** Its decisions are in `docs/plans/phase-4-plan.md`, section 4 log. This handoff is kept as it was written; where it differs from that log, the log is right.
+
 Read with: `docs/plans/README.md` (the working standard), `docs/plans/phase-4-plan.md` (the plan and its decisions log), and `docs/plans/briefing-remaining-phases.md` (everything after this section).
 
 ## Where things stand

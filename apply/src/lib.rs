@@ -11,9 +11,15 @@
 pub mod approval;
 pub mod audit;
 pub mod checks;
+pub mod layout;
 pub mod outputs;
 pub mod peer;
+pub mod render;
 pub mod requests;
 pub mod server;
+pub mod verify;
 
-pub use server::{serve, serve_with, ApplyConfig, NoRenderers, Render};
+pub use layout::Layout;
+pub use render::{NoRenderers, Render, Renderer};
+pub use server::{serve, serve_with, ApplyConfig};
+pub use verify::{SystemdAnalyze, Verify};

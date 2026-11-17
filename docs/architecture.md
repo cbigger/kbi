@@ -129,6 +129,7 @@ kbi/
 │   │                                   #   wire names, kbi:// URIs, socket paths, unit names
 │   ├── kbi-manifest/                   # single manifest definition (policy, registry, CLI)
 │   ├── kbi-tiers/                      # single tiers.yaml definition (kernel, agent-gateway, CLI)
+│   ├── kbi-apply-protocol/             # kbi-apply's framing, request types and client (apply, CLI)
 │   └── kbi-server/                     # server helper: sd_listen_fds, many sessions,
 │                                       #   automatic dev.kbi/relatedRequestId echo
 │
@@ -232,22 +233,25 @@ kbi/
 │   ╚══════════════════════════════════════════════════════════╝
 │
 ├── apply/                              # kbi-apply, runs as root
+│   ├── tests/protocol.rs               # the request loop over real sockets on temporary paths
+│   ├── tests/render.rs                 # golden units (tests/golden/), round trip, hostile values
 │   └── src/
-│       ├── main.rs
-│       ├── listener.rs                 # fds "units" and "admin"; SO_PEERCRED checks
-│       ├── protocol.rs                 # length-prefixed typed requests, synchronous replies
-│       ├── requests/                   # unit, socket, core-fs drop-in, egress, profile,
-│       │                               #   package, agent record, per-agent server templates, server removal
-│       ├── floors.rs                   # compiled-in ring floors
-│       ├── approvals.rs                # check against approval and agent records
-│       ├── render/                     # compiled-in templates, per-directive encoders
-│       ├── outputs.rs                  # hashes, atomic writes, saved edits, rerender
-│       ├── package/                    # strict tar reader, quarantine, digest-bound install
-│       ├── accounts/                   # userdb and shadow back ends; agent records and server accounts
+│       ├── main.rs                     # fds "units" and "admin" from systemd
+│       ├── server.rs                   # request loop: check, render, verify, write; rerender
+│       ├── peer.rs                     # SO_PEERCRED and SO_PEERGROUPS; peer rules per socket
+│       ├── requests.rs                 # typed requests: grammars, bounds, closed sets
+│       ├── checks.rs                   # ring floors; approval records; host state
+│       ├── approval.rs                 # approval records (root-authored YAML)
+│       ├── layout.rs                   # the fixed host paths (parameters for tests only)
+│       ├── render/                     # compiled-in templates (unit.rs), per-directive
+│       │                               #   encoders (encode.rs), profiles (profile.rs)
 │       ├── verify.rs                   # systemd-analyze verify before install
-│       ├── systemd.rs                  # daemon-reload, enable/disable, start/stop over D-Bus
-│       ├── notify.rs                   # kernel control socket
-│       └── audit.rs                    # append-only audit log
+│       ├── outputs.rs                  # hashes, atomic writes, saved edits, daemon-reload
+│       ├── audit.rs                    # append-only audit log
+│       ├── package/                    # strict tar reader, quarantine, digest-bound install
+│       ├── accounts/                   # shadow-utils and userdb back ends; agent records
+│       │                               #   and server accounts
+│       └── notify.rs                   # kernel control socket
 │
 ├── shim/                               # kbi-shim, inside the server's sandbox
 │   └── src/
@@ -649,10 +653,11 @@ WantedBy=kbi.target
 4. **Rendering.** Units are rendered from compiled-in templates. Templates decide which directives exist; fields only supply values, through per-directive encoders:
    - command lines use systemd quoting, with `%` written as `%%` and `$` as `$$`;
    - `Environment=` values are quoted;
-   - paths are re-checked before emission.
+   - paths are re-checked before emission;
+   - a control character, or a quote or backslash in an executable path (which systemd refuses), is refused rather than written.
 
    `ExecStart` is always the package's entry file or `kbi-shim`, never with a prefix.
-5. **Verification.** `systemd-analyze verify` runs on the rendered units against the installed tree, and any error blocks the install.
+5. **Verification.** `systemd-analyze verify` runs on the rendered units against the installed tree. A failure, or any warning about a rendered unit, blocks the install. Warnings about other units on the host are not kbi-apply's to judge and are ignored.
 6. **Writing.** Files are written atomically (`O_NOFOLLOW`, then rename), followed by `daemon-reload`. The accepted request and a hash of each written file are stored in `/var/lib/kbi/apply/`.
 7. **Root's changes.** A generated file that root edited is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Drop-ins kbi-apply did not write are never touched.
 8. **Re-rendering.** `rerender` re-applies all stored requests after a platform upgrade. A request that no longer passes leaves the old unit in place and is reported.
@@ -890,11 +895,12 @@ Its private-destination ranges come from the agent record.
 
 ### 3.7 Installed Server: Ring 1, socket transport, direct network
 
-This is the common desktop case: a database on `localhost`. The server runs as its own service account, `kbi-mcp-postgres`, which kbi-apply creates at install (ADR-0020 d2). Package files live in a root-owned, digest-named directory that the server cannot modify. Writable state is separate, owned by the account. Digests are shortened here for readability.
+This is the common desktop case: a database on `localhost`. The server runs as its own service account, `kbi-mcp-postgres`, which kbi-apply creates at install (ADR-0020 d2). Package files live in a root-owned, digest-named directory that the server cannot modify. Writable state is separate, owned by the account. The units below are exactly what kbi-apply renders for this request (`apply/tests/golden/`), with digests shortened here for readability. Every server receives its config file through `LoadCredential=`; the CLI writes it at install, empty when the package declares no keys.
 
 ```ini
 # /etc/systemd/system/kbi-mcp-postgres.socket
 # GENERATED BY kbi-apply
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
 Description=KBI MCP Server Socket: postgres
 PartOf=kbi.target
@@ -912,56 +918,56 @@ WantedBy=kbi.target
 
 ```ini
 # /etc/systemd/system/kbi-mcp-postgres.service
-# GENERATED BY kbi-apply from the typed request for postgres 2.1.0 (digest 9c1e…),
-# ring 1, transport socket, network direct
+# GENERATED BY kbi-apply
+# From the typed shared request for postgres 2.1.0 (digest sha256:9c1e…),
+# ring 1, transport socket, network direct.
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
 Description=KBI MCP Server: postgres
 BindsTo=kbi-mcp-postgres.socket
 
 [Service]
 Type=simple
-ExecStart=/var/lib/kbi/packages/postgres/9c1e…/bin/mcp-postgres
+ExecStart="/var/lib/kbi/packages/postgres/9c1e…/bin/mcp-postgres"
 LoadCredential=config:/etc/kbi/config/postgres/config
 Environment=KBI_CONFIG=%d/config
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-
+# --- Identity (ADR-0020) ---
 User=kbi-mcp-postgres
 Group=kbi-mcp-postgres
 StateDirectory=kbi/servers/postgres
 StateDirectoryMode=0700
-
+# --- Filesystem ---
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-RemoveIPC=yes
 PrivateDevices=yes
 PrivateMounts=yes
-
-# --- Network (direct): loopback only, for a database on localhost:5432.
-# "localhost" resolves through /etc/hosts, so no resolver access is needed.
+RemoveIPC=yes
+# --- Network: direct; addresses only, ports are not filtered here ---
 PrivateNetwork=no
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressAllow=127.0.0.1/32 ::1/128
 IPAddressDeny=any
-
+# --- Privileges ---
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
-SystemCallFilter=@system-service @network-io
-SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
 SystemCallErrorNumber=EPERM
-
+# --- Limits ---
 MemoryMax=1G
 MemoryHigh=768M
 CPUQuota=50%
 TasksMax=64
-
+# --- Environment ---
 Environment=KBI_RING=1
 Environment=KBI_SERVER_NAME=postgres
-
+# --- Restart ---
 Restart=on-failure
 RestartSec=3
 ```
@@ -976,10 +982,12 @@ No local server process runs. The shim connects to the remote endpoint as a Stre
 
 ```ini
 # /etc/systemd/system/kbi-mcp-github.service
-# GENERATED BY kbi-apply from the typed request for github 1.4.0 (digest 41d7…),
-# ring 1, transport http-remote, network proxied
+# GENERATED BY kbi-apply
+# From the typed shared request for github 1.4.0 (digest sha256:41d7…),
+# ring 1, transport http-remote, network proxied.
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
-Description=KBI MCP Server: github (remote HTTP via kbi-shim)
+Description=KBI MCP Server: github
 BindsTo=kbi-mcp-github.socket
 Requires=kbi-egress@github.socket
 After=kbi-egress@github.socket
@@ -988,46 +996,46 @@ After=kbi-egress@github.socket
 Type=simple
 ExecStart=/usr/lib/kbi/kbi-shim --config %d/shim.toml
 LoadCredential=shim.toml:/etc/kbi/generated/servers/github/shim.toml
+LoadCredential=config:/etc/kbi/config/github/config
 LoadCredential=oauth:/etc/kbi/credentials/github/oauth
+Environment=KBI_CONFIG=%d/config
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-
+# --- Identity (ADR-0020) ---
 User=kbi-mcp-github
 Group=kbi-mcp-github
-# rotated tokens (ADR-0016 d7)
 StateDirectory=kbi/servers/github
 StateDirectoryMode=0700
-RuntimeDirectory=kbi-mcp-github
-
+# --- Filesystem ---
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-RemoveIPC=yes
 PrivateDevices=yes
 PrivateMounts=yes
-
-# --- Network: no direct route; loopback relay to the egress socket only ---
+RemoveIPC=yes
+# --- Network: proxied; no direct route, only the egress socket ---
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RuntimeDirectory=kbi-mcp-github
 BindReadOnlyPaths=/run/kbi/egress/servers/github.sock:/run/kbi-mcp-github/egress.sock
-
+# --- Privileges ---
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
-SystemCallFilter=@system-service @network-io
-SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
 SystemCallErrorNumber=EPERM
-
+# --- Limits ---
 MemoryMax=512M
 MemoryHigh=384M
 CPUQuota=25%
 TasksMax=32
-
+# --- Environment ---
 Environment=KBI_RING=1
 Environment=KBI_SERVER_NAME=github
-
+# --- Restart ---
 Restart=on-failure
 RestartSec=3
 ```
@@ -1042,10 +1050,12 @@ An unmodified stdio server runs as a child of the shim, one child per kernel con
 
 ```ini
 # /etc/systemd/system/kbi-mcp-sketchybot.service
-# GENERATED BY kbi-apply from the typed request for sketchybot 0.3.1 (digest b07a…),
-# ring 2, transport stdio, network none
+# GENERATED BY kbi-apply
+# From the typed shared request for sketchybot 0.3.1 (digest sha256:b07a…),
+# ring 2, transport stdio, network none.
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
-Description=KBI MCP Server: sketchybot (SANDBOXED)
+Description=KBI MCP Server: sketchybot
 BindsTo=kbi-mcp-sketchybot.socket
 StartLimitIntervalSec=60
 StartLimitBurst=3
@@ -1054,59 +1064,55 @@ StartLimitBurst=3
 Type=simple
 ExecStart=/usr/lib/kbi/kbi-shim --config %d/shim.toml
 LoadCredential=shim.toml:/etc/kbi/generated/servers/sketchybot/shim.toml
+LoadCredential=config:/etc/kbi/config/sketchybot/config
+Environment=KBI_CONFIG=%d/config
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-
+# --- Identity (ADR-0020) ---
 User=kbi-mcp-sketchybot
 Group=kbi-mcp-sketchybot
 StateDirectory=kbi/sandbox/sketchybot
 StateDirectoryMode=0700
-
-# --- Filesystem lockdown ---
+# --- Filesystem ---
 ProtectSystem=strict
 ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+RemoveIPC=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-PrivateTmp=yes
-PrivateDevices=yes
-PrivateMounts=yes
 PrivateUsers=yes
-RemoveIPC=yes
 TemporaryFileSystem=/var:ro
-BindReadOnlyPaths=/var/lib/kbi/packages/sketchybot/b07a…
+BindReadOnlyPaths="/var/lib/kbi/packages/sketchybot/b07a…"
 InaccessiblePaths=/root /boot /srv
-
-# --- No network ---
+# --- Network: none ---
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
-
-# --- No capabilities ---
+# --- Privileges ---
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
-
-# --- Strict syscall filter; blocked calls fail with EPERM instead of killing ---
 SystemCallFilter=@system-service
 SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation
 SystemCallFilter=~@debug @obsolete @privileged @resources
 SystemCallErrorNumber=EPERM
-
 # --- Limits ---
 MemoryMax=256M
 MemoryHigh=192M
 CPUQuota=10%
 TasksMax=64
 LimitNOFILE=256
-
+# --- Environment ---
 Environment=KBI_RING=2
 Environment=KBI_SERVER_NAME=sketchybot
-
+# --- Restart ---
 Restart=on-failure
 RestartSec=5
 ```
@@ -1150,6 +1156,7 @@ A package approved with `instancing: per-agent` runs once per agent, as that age
 ```ini
 # /etc/systemd/system/kbi-mcp-notes@.socket
 # GENERATED BY kbi-apply
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
 Description=KBI MCP Server Socket: notes, agent %i
 PartOf=kbi.target
@@ -1168,8 +1175,10 @@ WantedBy=kbi.target
 
 ```ini
 # /etc/systemd/system/kbi-mcp-notes@.service
-# GENERATED BY kbi-apply from the typed per-agent request for notes 0.9.0 (digest 77ab…),
-# ring 1, transport stdio, instancing per-agent, home_access read-write, network none
+# GENERATED BY kbi-apply
+# From the typed per-agent request for notes 0.9.0 (digest sha256:77ab…),
+# ring 1, transport stdio, network none, home_access read-write.
+# Edits are saved beside this file and replaced; put lasting changes in a drop-in.
 [Unit]
 Description=KBI MCP Server: notes, agent %i
 BindsTo=kbi-mcp-notes@%i.socket
@@ -1178,23 +1187,26 @@ BindsTo=kbi-mcp-notes@%i.socket
 Type=simple
 ExecStart=/usr/lib/kbi/kbi-shim --config %d/shim.toml
 LoadCredential=shim.toml:/etc/kbi/generated/servers/notes/shim.toml
+LoadCredential=config:/etc/kbi/config/notes/config
+Environment=KBI_CONFIG=%d/config
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-
-# Runs as the agent. The agent's home is bound in by the per-instance drop-in.
+# --- Identity (ADR-0020) ---
 User=%i
 StateDirectory=kbi/per-agent/notes/%i
-
+StateDirectoryMode=0700
+# --- Filesystem ---
 ProtectSystem=strict
 ProtectHome=tmpfs
 PrivateTmp=yes
 PrivateDevices=yes
+PrivateMounts=yes
 RemoveIPC=yes
-
+# --- Network: none ---
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
-
+# --- Privileges ---
 CapabilityBoundingSet=
 AmbientCapabilities=
 NoNewPrivileges=yes
@@ -1202,14 +1214,16 @@ RestrictSUIDSGID=yes
 SystemCallFilter=@system-service
 SystemCallFilter=~@mount @reboot @swap @raw-io @clock @cpu-emulation @debug @obsolete @privileged
 SystemCallErrorNumber=EPERM
-
+# --- Limits ---
 MemoryMax=512M
+MemoryHigh=384M
+CPUQuota=50%
 TasksMax=64
-
+# --- Environment ---
 Environment=KBI_RING=1
 Environment=KBI_SERVER_NAME=notes
 Environment=KBI_AGENT=%i
-
+# --- Restart ---
 Restart=on-failure
 RestartSec=3
 ```
@@ -1367,7 +1381,8 @@ prompts:
     description: "Security audit of database access patterns."
 
 # ── Configuration ─────────────────────────────────────────
-# Values are entered by root at install, stored in /etc/kbi/config/<name>/config (0600 root),
+# Values are entered by root at install, stored in /etc/kbi/config/<name>/config (0600 root,
+# written for every server, empty without keys),
 # and delivered as a credential; the server reads the file named by $KBI_CONFIG.
 config:
   - key: DATABASE_URL
@@ -1944,10 +1959,10 @@ No directory has two writers. The table is kept machine-readable in `spec/file-o
 |---|---|---|---|---|
 | `/etc/kbi/approvals/<server>.yaml` (0600 root) | CLI | root | none | kbi-apply |
 | `/etc/kbi/agents/<user>.toml` (0600 root) | CLI | root | none | kbi-apply |
-| `/etc/kbi/config/<server>/config` (0600 root) | CLI | root; keys from the manifest | key grammar; required keys | server via LoadCredential |
+| `/etc/kbi/config/<server>/config` (0600 root; always present, empty when the package declares no keys) | CLI | root; keys from the manifest | key grammar; required keys | server via LoadCredential |
 | `/etc/kbi/credentials/<server>/*` (0600 root) | CLI (`kbi server auth`) | consent flow | none | server or shim via LoadCredential |
 | `/etc/kbi/tiers.yaml` (0644 root) | CLI (`kbi tier`) | root | placement only | agent-gateway; kernel for fallback |
-| `/var/lib/kbi/packages/<server>/<digest>/` | kbi-apply | archive | digest equals approval digest; tar rules | server (read-only) |
+| `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part | kbi-apply | archive | digest equals approval digest; tar rules | server (read-only) |
 | `/etc/systemd/system/kbi-mcp-<server>.*` and kbi-apply drop-ins | kbi-apply | typed unit request | ring floor and approval | systemd |
 | `/etc/systemd/system/kbi-core-fs@<user>.service.d/50-kbi-agent.conf`, `kbi-core-fs@root.service` | kbi-apply | agent record | core-fs floor and agent record | systemd |
 | `/etc/kbi/generated/servers/<server>/shim.toml` (0600 root) | kbi-apply | unit request (transport) | remote host in approved hosts | shim via LoadCredential |
@@ -1981,7 +1996,7 @@ A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-mani
    - **Limits:** 1 GiB total, 100,000 entries, 255-byte paths, depth 32.
    - **File creation:** every file is created with `openat` relative to a directory descriptor, with `O_NOFOLLOW`, `O_EXCL` and `O_CREAT`.
    - **Modes:** quarantine directories are 0755, so the registry reads staged packages directly. A staged package is readable by local users, by design (ADR-0021 d1 to d3).
-3. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<digest>/`, done only when the approval record names that digest. Quarantine entries that are not installed expire after 24 hours.
+3. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part without `sha256:`, because a `:` would be read as a separator in systemd's bind directives. It is done only when the approval record names that digest. Quarantine entries that are not installed expire after 24 hours.
 4. **Units** reference the digest directory directly; there is no `current` link. An update installs the new digest alongside the old one, re-renders, restarts, and then removes the old directory. A failed update leaves the old version running.
 
 ### 10.5 Install
@@ -1999,7 +2014,7 @@ A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-mani
    - the summary text that will appear in KBI instructions;
    - mapped tool names.
 
-   It then writes the approval record (including the digest) and the config values.
+   It then writes the approval record (including the digest) and the config file, which is empty when the package declares no keys, since every unit loads it.
 4. **CLI → kbi-apply:** install package `<server>` at `<digest>`.
 5. **CLI → policy** (direct socket): build requests for `<server>`. The CLI passes the approved values, because policy cannot read approval records. Policy submits the typed unit request and the profile request on the units socket. kbi-apply then:
    - checks both against the ring floor and the approval;
@@ -2098,7 +2113,7 @@ Installing a server again under the same name later is an ordinary new install w
 /usr/lib/sysusers.d/kbi.conf
 
 /var/lib/kbi/                           # 0755 root
-├── packages/<server>/<digest>/         # root-owned, read-only to servers
+├── packages/<server>/<hex>/            # root-owned, read-only to servers; named by the digest's hex part
 ├── quarantine/<digest>/                # 0755; staged archives (expire after 24 h)
 ├── apply/                              # 0700; accepted requests and output hashes
 ├── audit/apply.log                     # kbi-apply audit trail

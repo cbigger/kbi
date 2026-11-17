@@ -50,7 +50,8 @@ const ENV_DENIED_PREFIXES: &[&str] = &["LD_", "LISTEN_", "SYSTEMD_", "WATCHDOG_"
 /// for root (Phase 4 decisions log).
 pub const SYSCALL_GROUPS: &[&str] = &[];
 
-/// Capabilities a Ring 1 request may name (ADR-0008 d1).
+/// Capabilities a Ring 0 or Ring 1 request may name; never Ring 2 (ADR-0008 d1,
+/// ADR-0028 d3).
 pub const CAPABILITIES: &[&str] = &["CAP_NET_BIND_SERVICE"];
 
 // ── shapes ──────────────────────────────────────────────────────────────────
@@ -295,9 +296,14 @@ pub fn valid_abs_path(s: &str) -> bool {
     s.len() <= MAX_PATH && (s == "/" || s.strip_prefix('/').is_some_and(plain_segments))
 }
 
-/// A relative path inside a package: no leading `/`, no `.` or `..`.
+/// A relative path inside a package: no leading `/`, no `.` or `..`, and no
+/// quote or backslash, which systemd refuses in an executable path.
 pub fn valid_entry(s: &str) -> bool {
-    !s.is_empty() && s.len() <= MAX_ENTRY && !s.starts_with('/') && plain_segments(s)
+    !s.is_empty()
+        && s.len() <= MAX_ENTRY
+        && !s.starts_with('/')
+        && !s.contains(['\\', '"', '\''])
+        && plain_segments(s)
 }
 
 pub fn valid_env_key(k: &str) -> bool {
@@ -410,7 +416,8 @@ mod tests {
         }
         assert!(valid_entry("bin/server") && valid_entry("server.js"));
         for bad in [
-            "", "/bin/x", "../x", "a/../b", "./x", "a/./b", "a/.", "a/", "a//b",
+            "", "/bin/x", "../x", "a/../b", "./x", "a/./b", "a/.", "a/", "a//b", "a\\b", "a\"b",
+            "a'b",
         ] {
             assert!(!valid_entry(bad), "{bad}");
         }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use kbi_apply::outputs::{FileSpec, Outputs, RecordKey, Systemd};
 use kbi_apply::peer::PeerRules;
-use kbi_apply::{serve_with, ApplyConfig, NoRenderers, Render};
+use kbi_apply::{serve_with, ApplyConfig, Layout, NoRenderers, Render, Renderer, Verify};
 use kbi_apply_protocol::{call, read_frame, Reply, MAX_MESSAGE};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
@@ -40,6 +40,28 @@ fn start(rules: PeerRules, idle_exit: Option<Duration>) -> Running {
     start_with(rules, idle_exit, Box::new(NoRenderers), None)
 }
 
+/// The verifier stand-in: records the unit files it is shown, and refuses
+/// them all while `refuse` is set.
+#[derive(Clone, Default)]
+struct Verifier {
+    seen: Arc<Mutex<Vec<String>>>,
+    refuse: Arc<Mutex<bool>>,
+}
+
+impl Verify for Verifier {
+    fn verify(&self, units: &[FileSpec]) -> Result<(), Vec<String>> {
+        self.seen.lock().unwrap().extend(
+            units
+                .iter()
+                .map(|u| u.path.file_name().unwrap().to_string_lossy().into_owned()),
+        );
+        if *self.refuse.lock().unwrap() {
+            return Err(vec!["systemd-analyze verify: refused by the test".into()]);
+        }
+        Ok(())
+    }
+}
+
 /// The systemd stand-in: counts reloads.
 #[derive(Clone, Default)]
 struct Reloads(Arc<Mutex<u32>>);
@@ -57,6 +79,24 @@ fn start_with(
     render: Box<dyn Render>,
     seed: Option<&dyn Fn(&Path)>,
 ) -> Running {
+    start_full(rules, idle_exit, render, seed, Verifier::default())
+}
+
+/// The test layout: everything under the temporary directory, and the
+/// kernel group taken to be the test's own group.
+fn layout(dir: &Path) -> Layout {
+    let mut layout = Layout::under(dir);
+    layout.kernel_gid = Some(unsafe { libc::getgid() });
+    layout
+}
+
+fn start_full(
+    rules: PeerRules,
+    idle_exit: Option<Duration>,
+    render: Box<dyn Render>,
+    seed: Option<&dyn Fn(&Path)>,
+    verify: Verifier,
+) -> Running {
     let dir = tempfile::tempdir().unwrap();
     if let Some(seed) = seed {
         seed(dir.path());
@@ -66,9 +106,7 @@ fn start_with(
     let config = ApplyConfig {
         state_dir: dir.path().join("state"),
         audit_log: dir.path().join("audit/apply.log"),
-        output_roots: vec![dir.path().join("units")],
-        approvals_dir: dir.path().join("approvals"),
-        packages_dir: dir.path().join("packages"),
+        layout: layout(dir.path()),
         rules,
         idle_exit,
         read_timeout: Duration::from_secs(5),
@@ -79,6 +117,7 @@ fn start_with(
         config,
         Box::new(Reloads::default()),
         render,
+        Box::new(verify),
     ));
     Running { dir, task }
 }
@@ -296,43 +335,118 @@ ring: 1
 transport: socket
 network: { mode: direct, destinations: ["127.0.0.1/32"], ports: [5432] }
 limits: { memory: 1G, tasks: 64, cpu_quota: 50% }
+sampling: { enabled: true, tools: { analyze: { max_tokens: 2000, max_rounds: 3 } } }
 instancing: shared
 max_sessions: 4
 "#;
 
-#[tokio::test]
-async fn unit_requests_are_checked_against_roots_approval() {
-    let seed = |dir: &Path| {
-        std::fs::create_dir_all(dir.join("approvals")).unwrap();
-        std::fs::write(dir.join("approvals/postgres.yaml"), APPROVAL).unwrap();
-        let bin = dir.join("packages/postgres").join(DIGEST).join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("server"), "#!/bin/sh\n").unwrap();
-    };
-    let k = start_with(us(), None, Box::new(NoRenderers), Some(&seed));
-    let unit = json!({
+/// An approval record for postgres, and its installed package.
+fn seed_postgres(dir: &Path) {
+    std::fs::create_dir_all(dir.join("approvals")).unwrap();
+    std::fs::write(dir.join("approvals/postgres.yaml"), APPROVAL).unwrap();
+    let bin = layout(dir).package_dir("postgres", DIGEST).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("server"), "#!/bin/sh\n").unwrap();
+}
+
+fn postgres_unit() -> Value {
+    json!({
         "type": "unit", "server": "postgres", "ring": 1,
         "package": {"version": "2.1.0", "digest": DIGEST},
         "transport": "socket", "entry": "bin/server",
         "network": {"mode": "direct", "ranges": ["127.0.0.1/32"], "ports": [5432]},
         "limits": {"memory": 536870912u64, "tasks": 32, "cpu": 25},
         "sessions": 4
-    });
-    let r = call(&k.units(), &unit).await.unwrap();
-    assert!(
-        r.reasons[0].contains("passes every check"),
-        "{:?}",
-        r.reasons
-    );
+    })
+}
 
-    let mut wide = unit.clone();
+/// The real renderer, over the running instance's own temporary layout.
+fn start_rendering(verify: Verifier) -> Running {
+    // The renderer needs the temporary directory's path, known only once it
+    // exists, so it is created first and seeded in place.
+    let dir = tempfile::tempdir().unwrap();
+    seed_postgres(dir.path());
+    let units = UnixListener::bind(dir.path().join("units.sock")).unwrap();
+    let admin = UnixListener::bind(dir.path().join("admin.sock")).unwrap();
+    let config = ApplyConfig {
+        state_dir: dir.path().join("state"),
+        audit_log: dir.path().join("audit/apply.log"),
+        layout: layout(dir.path()),
+        rules: us(),
+        idle_exit: None,
+        read_timeout: Duration::from_secs(5),
+    };
+    let render = Box::new(Renderer::new(config.layout.clone()));
+    let task = tokio::spawn(serve_with(
+        Some(units),
+        Some(admin),
+        config,
+        Box::new(Reloads::default()),
+        render,
+        Box::new(verify),
+    ));
+    Running { dir, task }
+}
+
+#[tokio::test]
+async fn unit_requests_are_checked_rendered_verified_and_written() {
+    let verify = Verifier::default();
+    let k = start_rendering(verify.clone());
+    let r = call(&k.units(), &postgres_unit()).await.unwrap();
+    assert!(r.accepted, "{:?}", r.reasons);
+    let result = r.result.unwrap();
+    assert_eq!(result["record"], "unit/postgres");
+    let units = k.dir.path().join("units");
+    let written: Vec<String> = result["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            units.join("kbi-mcp-postgres.socket").display().to_string(),
+            units.join("kbi-mcp-postgres.service").display().to_string()
+        ]
+    );
+    assert_eq!(
+        *verify.seen.lock().unwrap(),
+        ["kbi-mcp-postgres.socket", "kbi-mcp-postgres.service"],
+        "both units are verified before they are written"
+    );
+    let service = std::fs::read_to_string(units.join("kbi-mcp-postgres.service")).unwrap();
+    let entry = layout(k.dir.path())
+        .package_dir("postgres", DIGEST)
+        .join("bin/server");
+    assert!(
+        service.contains(&format!("ExecStart=\"{}\"\n", entry.display())),
+        "{service}"
+    );
+    assert!(service.contains("IPAddressAllow=127.0.0.1/32\n"));
+
+    // The same request again changes nothing.
+    let r = call(&k.units(), &postgres_unit()).await.unwrap();
+    assert!(r.accepted);
+    assert_eq!(r.result.unwrap()["written"], json!([]));
+
+    let audit = k.audit();
+    assert_eq!(audit[0]["accepted"], true);
+    assert_eq!(audit[0]["request"], postgres_unit());
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn requests_beyond_the_approval_are_rejected_before_rendering() {
+    let k = start_rendering(Verifier::default());
+    let mut wide = postgres_unit();
     wide["sessions"] = json!(16);
     wide["network"]["ports"] = json!([5432, 22]);
     let r = call(&k.units(), &wide).await.unwrap();
     assert!(!r.accepted);
     assert_eq!(r.reasons.len(), 2, "{:?}", r.reasons);
 
-    let mut unknown = unit.clone();
+    let mut unknown = postgres_unit();
     unknown["server"] = json!("github");
     let r = call(&k.units(), &unknown).await.unwrap();
     assert!(
@@ -341,13 +455,99 @@ async fn unit_requests_are_checked_against_roots_approval() {
         r.reasons
     );
 
-    let mut traversal = unit.clone();
+    let mut traversal = postgres_unit();
     traversal["server"] = json!("../../etc/passwd");
     let r = call(&k.units(), &traversal).await.unwrap();
     assert!(
         r.reasons[0].contains("server \"../../etc/passwd\""),
         "{:?}",
         r.reasons
+    );
+    assert!(
+        !k.dir.path().join("units").exists(),
+        "nothing is written for a rejected request"
+    );
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn a_unit_that_fails_verification_is_not_installed() {
+    let verify = Verifier::default();
+    *verify.refuse.lock().unwrap() = true;
+    let k = start_rendering(verify);
+    let r = call(&k.units(), &postgres_unit()).await.unwrap();
+    assert!(!r.accepted);
+    assert_eq!(r.reasons, ["systemd-analyze verify: refused by the test"]);
+    assert!(!k.dir.path().join("units").exists());
+    assert!(!k
+        .dir
+        .path()
+        .join("state/records/unit/postgres.json")
+        .exists());
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn profiles_are_written_for_the_kernel_group() {
+    use std::os::unix::fs::MetadataExt;
+    let verify = Verifier::default();
+    let k = start_rendering(verify.clone());
+    let profile = json!({
+        "type": "profile", "server": "postgres", "ring": 1, "sampling_enabled": true,
+        "tools_with_sampling": {"analyze": {"purpose": "Interpret query results", "max_tokens": 2000, "max_rounds": 3}},
+        "elicitation_enabled": false
+    });
+    let r = call(&k.units(), &profile).await.unwrap();
+    assert!(r.accepted, "{:?}", r.reasons);
+    let path = k.dir.path().join("sampling/postgres.json");
+    let meta = std::fs::metadata(&path).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o640);
+    assert_eq!(meta.gid(), unsafe { libc::getgid() });
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut expected = profile.clone();
+    expected.as_object_mut().unwrap().remove("type");
+    assert_eq!(written, expected);
+    assert!(
+        verify.seen.lock().unwrap().is_empty(),
+        "a profile has no units to verify"
+    );
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn rerender_checks_stored_requests_against_the_current_approval() {
+    let k = start_rendering(Verifier::default());
+    assert!(call(&k.units(), &postgres_unit()).await.unwrap().accepted);
+    let service = k.dir.path().join("units/kbi-mcp-postgres.service");
+    let before = std::fs::read_to_string(&service).unwrap();
+
+    // Root narrows the approval below what was installed.
+    std::fs::write(
+        k.dir.path().join("approvals/postgres.yaml"),
+        APPROVAL.replace("max_sessions: 4", "max_sessions: 2"),
+    )
+    .unwrap();
+    let r = call(&k.admin(), &json!({"type":"rerender"})).await.unwrap();
+    assert!(r.accepted);
+    let result = r.result.unwrap();
+    assert_eq!(result["rerendered"], json!([]));
+    assert_eq!(result["failed"][0]["record"], "unit/postgres");
+    assert_eq!(
+        result["failed"][0]["reasons"][0],
+        "sessions 4 exceeds the approved 2"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&service).unwrap(),
+        before,
+        "a request that no longer passes keeps its units"
+    );
+
+    // Restored, it re-renders with nothing to change.
+    std::fs::write(k.dir.path().join("approvals/postgres.yaml"), APPROVAL).unwrap();
+    let r = call(&k.admin(), &json!({"type":"rerender"})).await.unwrap();
+    assert_eq!(
+        r.result.unwrap()["rerendered"],
+        json!([{"record":"unit/postgres","changed":false}])
     );
     k.task.abort();
 }

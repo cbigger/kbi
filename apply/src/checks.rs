@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use kbi_apply_protocol::RequestType;
 
 use crate::approval::{Approval, Instancing, NetworkMode};
+use crate::layout::Layout;
 use crate::requests::{
     env_key_denied, parse_range, range_within, valid_abs_path, valid_credential, valid_digest,
     valid_endpoint, valid_entry, valid_env_key, valid_tool, valid_version, HomeAccess, Host,
@@ -179,10 +180,9 @@ fn ring_floor(req: &UnitRequest, r: &mut Reasons) {
             req.home_access.unwrap_or(HomeAccess::None) <= HomeAccess::ReadOnly,
             || "Ring 2 allows home access read-only at most".into(),
         );
-    }
-    if req.ring != 1 {
+        // Capabilities are refused at Ring 2 only (ADR-0028 d3).
         r.check(req.capabilities.is_empty(), || {
-            "capabilities are for Ring 1 only".into()
+            "Ring 2 allows no capabilities".into()
         });
     }
 }
@@ -334,7 +334,7 @@ fn within_approval(req: &UnitRequest, kind: RequestType, a: &Approval, r: &mut R
 
 /// What the request names on the host: no symlink along a granted path, and
 /// an entry that is a regular file inside the installed package.
-fn host_state(req: &UnitRequest, packages_dir: &Path, r: &mut Reasons) {
+fn host_state(req: &UnitRequest, layout: &Layout, r: &mut Reasons) {
     for p in req.paths.read_only.iter().chain(&req.paths.read_write) {
         if let Some(link) = symlink_component(Path::new(p)) {
             r.add(format!(
@@ -343,7 +343,7 @@ fn host_state(req: &UnitRequest, packages_dir: &Path, r: &mut Reasons) {
             ));
         }
     }
-    let package = packages_dir.join(&req.server).join(&req.package.digest);
+    let package = layout.package_dir(&req.server, &req.package.digest);
     let entry = package.join(&req.entry);
     match fs::symlink_metadata(&entry) {
         Ok(m) if m.file_type().is_file() => {
@@ -370,7 +370,7 @@ pub fn check_unit(
     req: &UnitRequest,
     kind: RequestType,
     approval: &Approval,
-    packages_dir: &Path,
+    layout: &Layout,
 ) -> Result<(), Vec<String>> {
     let mut r = Reasons::default();
     grammar(req, kind, &mut r);
@@ -378,7 +378,7 @@ pub fn check_unit(
     within_approval(req, kind, approval, &mut r);
     // Host state is only meaningful for a request that is otherwise sound.
     if r.0.is_empty() {
-        host_state(req, packages_dir, &mut r);
+        host_state(req, layout, &mut r);
     }
     r.finish()
 }
@@ -509,19 +509,22 @@ mod tests {
         })
     }
 
-    /// A package directory holding `bin/server`.
+    /// A layout root whose installed postgres package holds `bin/server`,
+    /// in the package directory named by the digest's hex part.
     fn packages() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("postgres").join(DIGEST).join("bin");
+        let bin = Layout::under(dir.path())
+            .package_dir("postgres", DIGEST)
+            .join("bin");
         fs::create_dir_all(&bin).unwrap();
         fs::write(bin.join("server"), "#!/bin/sh\n").unwrap();
         dir
     }
 
-    fn check(body: &Value, a: &Approval, pkgs: &Path) -> Result<(), Vec<String>> {
+    fn check(body: &Value, a: &Approval, root: &Path) -> Result<(), Vec<String>> {
         let kind = RequestType::parse(body["type"].as_str().unwrap()).unwrap();
         let req: UnitRequest = parse(body)?;
-        check_unit(&req, kind, a, pkgs)
+        check_unit(&req, kind, a, &Layout::under(root))
     }
 
     fn reasons(body: Value, a: &Approval, pkgs: &Path) -> Vec<String> {
@@ -587,9 +590,18 @@ mod tests {
         assert!(r[0].contains("is not in the installed package"), "{r:?}");
         std::os::unix::fs::symlink(
             "/bin/sh",
-            p.path().join("postgres").join(DIGEST).join("bin/link"),
+            Layout::under(p.path())
+                .package_dir("postgres", DIGEST)
+                .join("bin/link"),
         )
         .unwrap();
+        assert!(
+            !Layout::under(p.path())
+                .package_dir("postgres", DIGEST)
+                .to_string_lossy()
+                .contains(':'),
+            "named by the hex part alone"
+        );
         let r = reasons(with(unit(), "/entry", json!("bin/link")), &a, p.path());
         assert!(r[0].contains("not a regular file"), "{r:?}");
     }
@@ -640,6 +652,42 @@ mod tests {
         let r = reasons(req, &a, p.path());
         assert!(r.iter().any(|x| x == "Ring 2 has no network"), "{r:?}");
         assert!(r.iter().any(|x| x.contains("socket and stdio")), "{r:?}");
+    }
+
+    #[test]
+    fn capabilities_are_refused_at_ring_2_only() {
+        let p = packages();
+        let with_cap = |ring: u8| {
+            let mut req = unit();
+            req["ring"] = json!(ring);
+            req["capabilities"] = json!(["CAP_NET_BIND_SERVICE"]);
+            if ring == 2 {
+                req["network"] = json!({"mode": "none"});
+            }
+            req
+        };
+        for ring in [0, 1] {
+            let a = approval(&|s| {
+                s.replace("ring: 1", &format!("ring: {ring}"))
+                    .replace("capabilities: []", "capabilities: [CAP_NET_BIND_SERVICE]")
+            });
+            check(&with_cap(ring), &a, p.path()).unwrap_or_else(|r| panic!("ring {ring}: {r:?}"));
+        }
+        let a = approval(&|s| {
+            s.replace("ring: 1", "ring: 2")
+                .replace("capabilities: []", "capabilities: [CAP_NET_BIND_SERVICE]")
+        });
+        let r = reasons(with_cap(2), &a, p.path());
+        assert!(
+            r.iter().any(|x| x == "Ring 2 allows no capabilities"),
+            "{r:?}"
+        );
+        let r = reasons(with_cap(1), &approval(&|s| s.to_string()), p.path());
+        assert!(
+            r.iter()
+                .any(|x| x.contains("capability CAP_NET_BIND_SERVICE is not approved")),
+            "still within the approval: {r:?}"
+        );
     }
 
     #[test]

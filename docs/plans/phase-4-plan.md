@@ -217,3 +217,67 @@ Recorded as each section is done (docs/plans/README.md).
 12. **Still to do:**
     - `spec/sampling-profile-schema.json` is empty. The profile's shape is described in `apply-request-schema.json` for now.
     - The `units/templates/*.template` files are Revision 2 relics (`DynamicUser=yes`, written by policy). Section 4 replaces them with compiled-in templates (ADR-0008 d6).
+
+### 4a section 4: rendering
+
+**Root's decisions in the scope check** (2026-11-17):
+
+1. **Every server receives its config file.** Every unit loads `config` from `/etc/kbi/config/<server>/config` and sets `KBI_CONFIG=%d/config`. The CLI writes the file at every install (Phase 7), empty when the package declares no config keys; until then, root creates it, for example with `touch`. A missing file stops the unit (`status=243/CREDENTIALS`, tested on systemd 257), and an empty one works. No request field was added. For register section 26 at the end of the phase.
+2. **Shim transports.**
+   - `stdio` and `http-remote` units are rendered: `ExecStart=/usr/lib/kbi/kbi-shim --config %d/shim.toml` and `LoadCredential=shim.toml:…`. `shim.toml` itself is not written; it, and the HTTP fields the request lacks (remote endpoint, local port and path), come with Phase 8. Until then such units cannot start, and on a real host `verify` refuses them while `kbi-shim` is absent, which is correct.
+   - `http-local` is refused: "http-local units arrive with kbi-shim's local HTTP support in Phase 8". Its loopback child needs address families and network rules no decision defines yet.
+   - Shim units do not use the request's `entry`, yet section 3's checks still require it to be a file in the package, which a remote package may not have. To revisit with the Phase 8 transport fields.
+3. **Ring 0:** the identity floor and the network block, with no `SystemCallFilter=`. `SystemCallErrorNumber=EPERM` stays, as every server template sets it (ADR-0012 d4).
+4. **`@privileged` is denied at Rings 1 and 2,** for shared and per-agent servers alike. bind() is not in it, so `CAP_NET_BIND_SERVICE` is unaffected. architecture.md 3.7 and 3.8 are corrected.
+5. **Path grants** are binds, and a hidden directory holding a grant becomes an empty read-only tmpfs: ADR-0028 d1 and d2.
+6. **Direct-mode ports are not enforced by units:** systemd has no outbound port filter. Recorded in `docs/notes/firewall-and-direct-mode-ports.md`, not an ADR, with the nftables direction root prefers for a later firewall component. The rendered unit's network comment says so.
+7. **Enabling, starting and restarting units are not done in section 4.** kbi-apply writes the files and reloads systemd. ADR-0010 d14 has kbi-apply enable the socket at install, and an update restarts the server; no Phase 4 section covers either, so they are to be planned with the install flow (Phase 7).
+8. **Per-agent template pairs are rendered in section 4,** as this plan's sections 3 and 4 say. architecture.md section 15 still lists them under Phase 9, and is updated at the end of the phase. Per-agent state is `StateDirectoryMode=0700`.
+9. **Package directories are named by the digest's hex part alone,** `/var/lib/kbi/packages/<server>/<hex>/` (`Layout::package_dir`): a `:` would be read as the separator in `BindReadOnlyPaths=` and `BindPaths=`. A clarification of ADR-0010 d10 and architecture.md 10.4, which did not say which form. The section 3 check (`host_state`) uses the same function. For register section 26 at the end of the phase.
+10. **Section 3's open questions:** the syscall-group set stays empty; capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028 d3). `checks.rs` changed accordingly.
+
+**Changed from what root agreed:**
+
+11. **A proxied per-agent instance's runtime directory is `kbi-mcp-<server>@%i`,** not `kbi-mcp-<server>-%i` as proposed. With `-`, server `notes` for agent `alice` and a shared server named `notes-alice` would share `/run/kbi-mcp-notes-alice`. `@` is in no server name, and systemd accepts it (verified with `systemd-analyze verify`).
+12. **`units/templates/*.template` are not deleted.** The tests of policy's Revision 2 `unit_gen.rs` read them with `include_str!`, which the scope check missed and CI caught. They go with `unit_gen.rs` in Phase 7 (ADR-0008 d6; architecture.md section 16). This corrects section 3's item 12.
+
+**Made while building:**
+
+13. **Modules.** `render/encode.rs` (encoders), `render/unit.rs` (templates), `render/profile.rs`, `verify.rs`, and `layout.rs`, now in use. The `Render` trait moved to `render`. `ApplyConfig` has one `layout` in place of `output_roots`, `approvals_dir` and `packages_dir`.
+14. **One path for new and stored requests.** `Renderer` parses the request, loads the approval, checks everything including the host state, and renders. The handler then verifies the units and applies the files. `rerender` takes the same path, so every stored request is checked again against the current floors and approval (ADR-0008 d15). An accepted request is answered with its record and the files written, unchanged and removed, and any saved-file notes.
+15. **Encoders.**
+    - Directive names are compile-time constants. Values reach a unit only as `Encoded`, which only the encoders make.
+    - Template text is checked again: plain characters only, and `%` only as `%i` or `%d`.
+    - Command-line words, `Environment=` assignments and bind paths are always double-quoted, with `\` and `"` escaped and `%` as `%%`; `$` as `$$` on command lines only (`Environment=` does not expand it); `:` as `\:` in bind paths.
+    - A control character is refused, never written. Paths are re-checked against the path grammar.
+    - Address ranges are re-parsed and written in canonical form. Sizes take a `K`, `M`, `G` or `T` suffix when exact.
+16. **Executable paths.** systemd 257 refuses a quote or backslash in an executable path ("Executable path contains special characters", a fatal unit error), found by the systemd round-trip test. The encoder refuses them, and the `entry` grammar from section 3 now excludes `\`, `"` and `'`, so such a request is rejected with a plain reason. The schema says so.
+17. **Template details.**
+    - `MemoryHigh=` is three quarters of the memory limit, as in every example.
+    - `RestartSec=3` at Rings 0 and 1, and 5 at Ring 2. `StartLimitIntervalSec=60` and `StartLimitBurst=3`, in `[Unit]`, and `LimitNOFILE=256` at Ring 2 only, as in 3.9.
+    - `PrivateDevices=yes` and `PrivateMounts=yes` at every ring. 3.11 omitted them, and `MemoryHigh=` and `CPUQuota=`, as an abridged example.
+    - `@network-io` is not listed in allow lists, because `@system-service` includes it (checked with `systemd-analyze syscall-filter`).
+    - `RestrictAddressFamilies=` is always `AF_UNIX`, or `AF_UNIX AF_INET AF_INET6`.
+    - Descriptions are `KBI MCP Server: <server>` (with `, agent %i` per agent), without 3.8's and 3.9's suffixes. The ring, transport and network are in the header comment and `KBI_RING`.
+    - `IPAddressAllow=` is never written empty, since an empty assignment resets the list.
+    - At Ring 2, a grant beneath `/root` is covered by `ProtectHome=tmpfs`, which already makes `/root` an empty read-only tmpfs. `/root` only leaves the `InaccessiblePaths=` list; no second tmpfs is mounted there.
+    - Units are 0644. A per-agent socket has `DirectoryMode=0755`, like core-fs.
+18. **Profiles.** The request without its `type`, as pretty JSON with a final newline, at mode 0640, group `kbi-kernel` (`Layout::kernel_gid`). A profile is refused if the group does not exist.
+19. **Verification.**
+    - The units are staged in a new directory under kbi-apply's private `/tmp`. `systemd-analyze verify --man=no --generators=no` runs on their paths; a template is verified directly, and systemd instantiates it.
+    - The install is blocked by a non-zero exit, or by any output line that names a staged unit or the staging directory.
+    - Output about other units is ignored: `verify` loads dependencies, and on a real host an unrelated unit's warning can appear in every run (seen on the development host).
+    - A profile has no units, so nothing is verified for it.
+20. **Tests.**
+    - Golden files for 8 cases, 16 units in `apply/tests/golden/`: the 3.7, 3.8, 3.9 and 3.11 examples; Ring 0; Ring 1 with every field, a home grant and the resolver; Ring 2 with grants under `/srv` and `/var`; and a proxied per-agent unit. `KBI_BLESS=1` rewrites them.
+    - CI's unit lint and `systemd-analyze verify` cover the goldens too. To stub the executables, `scripts/verify-units.sh` now reads a quoted `ExecStart=` path.
+    - A round trip asserts the exact directives and values of the postgres unit and socket, and decodes every request value back.
+    - 21 hostile values in arguments, environment, entry and paths: the 20 without a control character never change the directive set and decode back exactly; the one with a newline is refused, as are seven single control characters tested separately.
+    - Socket-level tests: accepted unit and profile requests, a verification failure, and `rerender` against a narrowed approval.
+    - The real verifier is tested against the host's `systemd-analyze`.
+    - A manual test (`cargo test -p kbi-apply --test render -- --ignored`) loads the 20 hostile renderings into the user manager and reads back over D-Bus what systemd parsed. It passes on Debian 13 with systemd 257. This answers ADR-0008's verification item on quoting for `ExecStart=`, `Environment=` and bind paths; that `verify` runs inside kbi-apply's sandbox remains for the live run.
+21. **Left for later phases:**
+    - `shim.toml`, egress instances and `egress.toml` (Phase 8);
+    - enabling and restarting units (item 7);
+    - the generated catalog (Phase 4b section 7);
+    - removing the old templates (item 12).
