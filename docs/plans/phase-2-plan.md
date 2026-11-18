@@ -84,6 +84,8 @@ Checks:
 
 ## Design calls
 
+These, and the decisions in each section above, are recorded in ADR-0034, with Phase 2's implementation details.
+
 1. **The first server is core-fs, not a separate test server.** It is shipped, so it is in the kernel's catalog without the installed-package catalog from Phase 4. It runs under the real per-agent template, and the work carries into Phase 5. A separate test server would need a way into the catalog before Phase 4.
 2. **Control sessions move to Phase 7.** Listings are fetched over agents' own sessions, and a refresh arrives on the session that announced it. The first need for a session with no agent behind it is the install-time cache fill (ADR-0015 d3).
 3. **Backoff fails fast.** During a cool-down, a request needing that target fails at once with the last failure's reason and the time until the next attempt, instead of waiting.

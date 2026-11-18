@@ -54,6 +54,8 @@ The router compares the account's new permissions with the old ones:
 
 ## Design calls
 
+Recorded in ADR-0035.
+
 1. **Refresh is per account, not per connection.** All of an account's connections are one agent and share one lookup.
 2. **One refresh timer**, running while any agent is connected, rather than one per account.
 3. **A failed lookup during a refresh keeps the current permissions** and retries on the next cycle. A transient NSS failure does not disconnect every agent, and any revocation applies as soon as the lookup works again. A connect still fails closed.
@@ -73,7 +75,7 @@ CI stays green at every commit. Commits 1 to 3 are router and driver tests; comm
 
 ## Decisions made during implementation
 
-Choices not specified above, recorded as each section is done. Those that shape later phases also go into register section 26 at the end of the phase.
+Choices not specified above, recorded as each section is done. Those that shape later phases also go into register section 26 at the end of the phase. Each section's decisions, with the plan's own for that section, are recorded in an ADR: section 1 in ADR-0036, section 2 in ADR-0037, section 3 in ADR-0038, and section 4 with the live-run fix in ADR-0039. Where this log and an ADR differ, the ADR is right.
 
 ### Section 1: periodic re-resolution
 

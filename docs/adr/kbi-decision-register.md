@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0032, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0040, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -26,6 +26,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | System servers: policy, registry, sampling and agent-gateway (shared), and core-fs (one instance per agent). | 0003 d1, 0017 d7 |
 | Shared crates: `kbi-names` (server-name grammar, shipped-name list, username check, derived socket paths and unit names), `kbi-manifest` (one manifest definition, replacing the duplicated structs), `kbi-tiers` (one tiers.yaml definition, for the kernel, agent-gateway and the CLI), and the KBI server helper crate `kbi-server` (sd_listen_fds, multiple sessions, correlation echo). | 0011 d13; kernel-defect review (manifest crate); 0007 d2 and d11; Phase 1 (kbi-tiers) |
 | There is no development or non-systemd running mode. The kernel takes its sockets from systemd and uses the fixed `/run/kbi` layout; `kbi connect` has no socket override. Only the test suite runs the driver on temporary paths, through its parameters. | 0026 d4 |
+| The kernel is an I/O-free router, `Router::handle(Input) -> Vec<Output>`, inside an async driver that does all I/O. The old kernel was rewritten in place. | 0033 d1, d2 |
+| kbi-apply's functions take their directories, and the UID treated as root, as parameters for the test suite only; what needs root is checked live in a VM. | 0040 d6 |
 
 ## 3. Server transport contract
 
@@ -90,6 +92,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | The state machine (disconnected, connecting, ready, draining) is per session. | 0007 d6 |
 | Connection loss is handled per session: that session's requests and relays fail. Reconnection with backoff happens only when that agent next needs the server. | 0007 d7 |
 | Backoff starts at 1 s and doubles to a 30 s cap. Idle timeout is 300 s. | 0001 d6 and d7 (proposals, kept) |
+| While cooling down, a request fails at once with the last failure's reason and the time until the next attempt. A ready session that ends, and a wait for a slot that times out, do not cool down. A cancelled request does not keep a session from idling. A shared server's cap comes from its catalog entry. | 0034 d2 to d4 |
 | Control sessions are kernel-only, advertise no client capabilities, are used for listings and health, are available for any server, are opened when needed, are idle-released, and do not count toward the cap. | 0007 d8 as amended by 0015 d9 and 0017 d8 |
 | Listings are server-wide, and servers must not vary them by session. They are fetched over the session of the agent that needs them, for every server; a `list_changed` on any session triggers one refresh, over that session. Control sessions are used only where no agent session exists (the install-time cache fill). | 0007 d9, 0026 d2 |
 | Every server is lazy and socket-activated, including the system servers. No system server is required for boot. The kernel signals `READY=1` once its own sockets are open and its state is loaded. | 0017 d7 |
@@ -149,6 +152,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Router logic is tested deterministically. | 0017 d6 |
 | When a system server is down, the kernel degrades: without agent-gateway it uses default tiers and plain KBI instructions; without sampling, or with no sampling provider configured, fallback is unavailable; without policy or registry, install operations fail. | 0017 d9, 0019 d10, 0021 d7 |
 | On a failed connection, the kernel reads the unit state from systemd over D-Bus (read-only) and returns an error that names the cause. `kbi server reset` runs `reset-failed` on the socket and service, then starts the socket, which a start-limit failure leaves stopped. | 0017 d10 and d11, 0026 d1 |
+| Failure diagnosis uses `LoadUnit`, unprivileged, and gives up after 2 s. A server that dies before finishing `initialize` is reported as a closed session. Server log messages are journaled under `kbi::server`; each session gets the most verbose level its account's connections asked for, and a connection that never set a level gets none. | 0034 d9 to d11 |
+| Sampling, elicitation and roots are not advertised to servers and are refused, with an audit record, until Phase 11. A server's `notifications/cancelled` is dropped and audited until then. | 0033 d3, d11 |
 | The kernel has no polkit grant and never controls units. | 0012 d13 |
 
 ## 11. Protocol conformance
@@ -176,8 +181,13 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | The kernel reads groups itself through NSS, from the SO_PEERCRED UID. It serves any peer able to connect to `kernel.sock` (members of `kbi-agents`, and root). There is no UID range check. Root has full access. A peer with the kernel's own UID has every server, as documented, intended behaviour. | 0009 d9 and d10, 0018 d16 |
 | Account and installation changes are not exposed as MCP tools. | 0009 d11 |
 | After applying a change, kbi-apply notifies the kernel over the control socket. The kernel then re-resolves the agent, closes lost sessions, sends `list_changed`, kills exec commands if exec was revoked, and closes connections if the agent was removed. Manual changes take effect at next connect, on `kbi agent refresh`, or at `policy_cache_ttl_secs` (300). | 0009 d12 |
+| Re-resolution is per account, on one timer that runs while any resolved agent is connected, with one lookup per account at a time; a result replaces the account's whole permission set on every resolved connection. | 0035 d1, d2, 0036 |
+| Applying a change: lost servers' sessions close and their requests fail with -32003; revoked exec cancels gated calls (-32003 to the agent, `notifications/cancelled` to core-fs); a rename closes per-agent sessions (-32603); any change sends all three `list_changed` and writes `permissions-changed`; an identical set does neither. | 0035 d4, d5, 0037 |
+| Removal is a UID that had a passwd entry and has none; every connection is closed and `agent-removed` written. A failed refresh lookup keeps permissions and writes `permissions-lookup-failed`. Every lookup has a 10 s timeout, a compiled-in constant; at connect, a failed or timed-out lookup refuses the connection. | 0035 d3, d6, 0038 |
+| Control-socket messages are one-way JSON lines: `agent-changed {user}`, `agent-removed {user}` and `server-changed {server}`. `kbi agent refresh` sends `agent-changed` directly. | 0040 d4 |
 | Removing a server removes it from every record before its group is deleted. | 0009 d13 |
 | Storage is shadow-utils by default: ordinary `/etc/passwd`, `/etc/group` and `/etc/shadow` entries that root manages with the standard tools. Userdb is an option root chooses at platform install, offered only when nss-systemd is configured for `passwd` and `group` and `systemd-userdbd` is active. The installer reports its choice. | 0009 d14 and d15 as amended by 0022 d4 and d5 |
+| kbi-apply drives shadow-utils with its own tools (`useradd`, `usermod`, `gpasswd`, `groupadd`, `userdel`), with fixed argument lists and validated names, never through a shell. | 0040 d5 |
 | Platform accounts are created through `sysusers.d`: `kbi-kernel`, `kbi-system`, `kbi-agents`, `kbi-exec`, `kbi-apply-units`. | 0009 d16 |
 | The `kbi-apply-accounts` socket and group are removed. | 0009 d1 |
 
@@ -203,6 +213,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Decision | Source |
 |---|---|
 | `kbi connect` relays stdio to and from `kernel.sock` without interpreting messages. Clients configure it as one stdio MCP server, and identity follows the account that launched the client. | 0014 d1 to d3 |
+| `kbi connect` exits when either side closes, even with its stdin still open. | 0014 d1, 0039 d10 |
 | KBI does not launch agents. Ordinary Linux methods are documented, with an example headless unit in the docs only. | 0014 d4 and d5 |
 
 ## 14. Agent-gateway, tiers and KBI instructions
@@ -229,6 +240,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 |---|---|
 | Manifests do not declare schemas. `tools:` is optional, with name, description and optional `sampling` and `elicitation` flags. `arguments:` is removed. | 0015 d1 |
 | The kernel caches each server's last live listings (tools, prompts, resources and templates, all pages) in `/var/lib/kbi/kernel/listings/<server>.json`, updated on every live listing and on `list_changed`. | 0015 d2 |
+| The cache is one JSON document per server, format version 1, written atomically by the driver. Cached listings are trusted until the server is next reached, then refetched. A corrupt file is ignored. An uninstalled server's cache is deleted. | 0034 d5 to d8 |
+| Hidden tools and prompts are answered as unknown (-32602). Unknown and forbidden namespaces get the same result. A listing a server does not advertise is empty. Embedded resources carry `dev.kbi/originalUri` on the inner object. | 0033 d5 to d9 |
 | After install, the kernel makes one control-session connection to fill the cache. Failure is logged. | 0015 d3, d9 |
 | While a server is disconnected, its cache serves summaries, Tier 1 and promoted listings, and `list_namespace_tools`. Without a cache, the kernel connects lazily, connects Tier 1 and promoted servers at agent connect, and uses the manifest description for the summary. | 0015 d4 and d5 |
 | Live tools are shown. Tools the approval does not name get no sampling or elicitation. Tools that appeared since install are reported for information only. | 0015 d6 and d7 |
@@ -278,7 +291,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | The approval record holds the ring (optionally 0), network mode and destinations, paths, capabilities, sampling and elicitation scope, `package.version` and `package.digest`, `max_sessions`, `forward_roots`, `auth_hosts`, `instancing`, `home_access`, and the catalog fields `summary` and `skill_uri`, which the CLI fills from the registry's validation. Private destinations are `{host, port, range}` entries. | 0002 d6, 0010 d6, 0007 d23, 0016 d5, 0020 d12, 0021 d9, 0027 d2 |
 | kbi-apply parses no package-supplied YAML: no manifest, and nothing else read from a package or quarantine. It does parse root-authored records, including YAML approval records. | 0010 d7, 0027 d1 |
 | The kernel's catalog of installed servers is `/etc/kbi/generated/catalog.json` (0640 root:kbi-kernel), written by kbi-apply from approval records on every install, update and uninstall, with its entries checked. The kernel reads it at startup and on `server-changed`, checks it again (1 MiB cap, strict JSON, every entry, summaries sanitized), and keeps the catalog it has if the file is invalid. Notifications only trigger a re-read. | 0027 d3 to d6 |
-| Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. Install is an atomic rename to `packages/<name>/<hex>/`, named by the digest's hex part (a `:` would break systemd's bind syntax), when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3, 0029 d2 |
+| Packages are uncompressed POSIX tar only, passed as an FD over SCM_RIGHTS and digested while read. They are unpacked strictly into quarantine: regular files, directories and contained relative symlinks only; mode and setuid normalization; limits of 1 GiB, 100,000 entries, 255-byte paths and depth 32; `openat` with `O_NOFOLLOW`. The tar reader is KBI's own (0040 d2). Install is an atomic rename to `packages/<name>/<hex>/`, named by the digest's hex part (a `:` would break systemd's bind syntax), when the approval names that digest. Quarantine expires after 24 h. Quarantine directories are 0755 root, so staged packages are readable, by design. Units reference the digest directory, with no `current` link. | 0010 d7 to d11, 0021 d1, d3, 0029 d2 |
 | Every installed server has a config file, `/etc/kbi/config/<server>/config`. The CLI writes it at install, empty when the package declares no keys, and every unit loads it with `LoadCredential=` and `KBI_CONFIG`. | 0010 d3 and d14 as amended by 0029 d1 |
 | The registry validates manifests by reading quarantine directly by path, with no mount, and serves the read-only catalog (`search`, `get_manifest`, `list_installed`, skills). It no longer installs, updates or uninstalls. | 0010 d12, 0021 d2 |
 | The root CLI may connect directly to system-server sockets for install steps. | 0010 d13 |
@@ -367,7 +380,9 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Phase 6 is the agent-gateway server and the kernel's profile request. The router holds `initialize` until the profile arrives, with a timeout and the fallback. | 0025 d5 |
 | Phase 10 is merged: logging into Phase 2, relayed cancellation into Phase 11. Phase 11 also advertises client capabilities per session. | 0025 d6, d7 |
 | Each phase starts with a plan document in `docs/plans/`, drawn from this register. | 0025 d9 |
-| Control sessions (ADR-0015 d9) are built in Phase 7, with the install-time listing-cache fill that first needs them. | Phase 2 plan |
+| Control sessions (ADR-0015 d9) are built in Phase 7, with the install-time listing-cache fill that first needs them. | 0034 d17 |
+| Phase 4 is split into 4a (protocol, outputs, rendering, packages) and 4b (accounts and integration), each with its own log and live checks. | 0040 d1 |
+| Fuzzing in Phase 4 is hostile fixtures in CI; coverage-guided fuzzing is Phase 14. | 0040 d3 |
 | Per-agent template rendering is in Phase 4. Phase 9 keeps instances from agent records, home drop-ins, root-agent instances and kernel routing. | 0029 d14 |
 | Enabling server sockets at install and restarting on update are planned with the install flow in Phase 7. | 0029 d13 |
 | `shim.toml`, the HTTP request fields and `http-local` units are in Phase 8; `stdio` and `http-remote` units are rendered from Phase 4. | 0029 d12 |
@@ -435,7 +450,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 
 These are implementation-level details needed to write consistent units and examples. None changes an ADR decision.
 
-Items 1 to 33 predate the rule, set during Phase 4, that every decision made while implementing is recorded as an ADR (docs/plans/README.md). From Phase 4 on, implementation decisions are in ADRs (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4), not in this section.
+Items 1 to 33 predate the rule, set during Phase 4, that every decision made while implementing is recorded as an ADR (docs/plans/README.md). From Phase 4 on, implementation decisions are in ADRs (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4), not in this section. The phase-implementation items below are also recorded as ADRs: items 17 to 22 and 27 in ADR-0033, items 23 to 26 in ADR-0034, item 28 in ADR-0036, items 30 and 31 in ADR-0037, items 29 and 32 in ADR-0038, and item 33 in ADR-0039. Where an item and its ADR differ, the ADR is right.
 
 1. The kernel unit adds `SupplementaryGroups=kbi-kernel`, so the kernel can read sampling profiles (0640 root:kbi-kernel) while its primary group stays `kbi-system`. The kernel control socket is its own socket unit (`kbi-kernel-control.socket`), and the kernel service lists both sockets in `Sockets=`.
 2. During install step 5, the CLI passes the approved values from the approval record to policy, because approval records are 0600 root and policy cannot read them. Policy builds requests within those values.

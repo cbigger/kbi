@@ -123,6 +123,8 @@ CI stays green at every commit.
 
 ## Decisions needed
 
+Recorded in ADR-0033 (decisions 1 to 3) and ADR-0026 d4 (decision 4), with Phase 1's implementation details.
+
 1. **Router style:** the no-I/O state machine with an async driver (recommended)?
 2. **Old code:** rewrite in place, keeping and fixing the JSON-RPC, protocol, peercred and journal modules, parking the sampling and D-Bus code for later phases, and deleting what the router replaces?
 3. **Sampling, elicitation and roots in Phase 1:** refuse and do not advertise until Phase 11 (recommended)?

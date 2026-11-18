@@ -91,7 +91,7 @@ Each half gets its own decisions log and live checks. The numbering stays Phase 
 
 ## Design decisions
 
-Decided 2026-11-11. Decisions 1 and 2 are recorded in ADR-0027; decisions 3 to 8 were accepted as proposed.
+Decided 2026-11-11. Decisions 1 and 2 are recorded in ADR-0027; decisions 3 to 8 were accepted as proposed, and are recorded in ADR-0040.
 
 These two needed root's decision:
 
