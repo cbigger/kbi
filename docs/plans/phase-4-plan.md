@@ -130,6 +130,8 @@ Recorded as each section is done (docs/plans/README.md).
 
 ### 4a section 1: the apply crate and its protocol
 
+These decisions are recorded in **ADR-0030**, at root's instruction that every decision gets an ADR. The list below is the working record; where it and ADR-0030 differ, the ADR is right.
+
 1. **A shared protocol crate.** `crates/kbi-apply-protocol` holds framing, request types, envelope checks, replies and the client (`call`), for kbi-apply and the CLI. The CLI uses it from Phase 4b, when it gains its first apply commands.
 2. **Framing.** A 4-byte big-endian length, then JSON, at most 64 KiB. An empty or oversized message is answered with a rejection, and then the connection is closed, because the stream cannot be resynchronised. A truncated message closes the connection.
 3. **The envelope.**
@@ -154,6 +156,8 @@ Recorded as each section is done (docs/plans/README.md).
 
 ### 4a section 2: writing outputs
 
+These decisions are recorded in **ADR-0031**, at root's instruction that every decision gets an ADR. The list below is the working record; where it and ADR-0031 differ, the ADR is right.
+
 1. **No unrecorded changes** (root's decision). Before a request is handled, the audit log is opened for appending. If that fails, the request is refused ("no request is carried out until it can"), and its record goes to the journal.
 2. **Records.**
    - One file per request subject: `<state>/records/<kind>/<name>.json`, holding the accepted request and the `sha256` of each file written for it.
@@ -177,6 +181,8 @@ Recorded as each section is done (docs/plans/README.md).
 11. **`serve_with`** takes the systemd and the renderers, so the tests record `daemon-reload` instead of running it and use a test renderer. `serve` uses the real ones.
 
 ### 4a section 3: typed requests and checks
+
+These decisions are recorded in **ADR-0032**, at root's instruction that every decision gets an ADR. The list below is the working record; where it and ADR-0032 differ, the ADR is right.
 
 1. **Shapes.** `unit` and `per-agent-unit` share one shape. `home_access` is required for `per-agent-unit` and refused for `unit`. `profile` is the profile document of architecture.md section 5, plus `type`. `spec/apply-request-schema.json` describes all three. A test parses each of its examples through the strict Rust types and checks that every property the schema names is shown, so the schema cannot drift from the code unnoticed.
 2. **Bounds.**
@@ -224,7 +230,7 @@ These decisions are recorded in **ADR-0029** (and ADR-0028 for path grants and R
 
 **Root's decisions in the scope check** (2026-11-17):
 
-1. **Every server receives its config file.** Every unit loads `config` from `/etc/kbi/config/<server>/config` and sets `KBI_CONFIG=%d/config`. The CLI writes the file at every install (Phase 7), empty when the package declares no config keys; until then, root creates it, for example with `touch`. A missing file stops the unit (`status=243/CREDENTIALS`, tested on systemd 257), and an empty one works. No request field was added. For register section 26 at the end of the phase.
+1. **Every server receives its config file.** Every unit loads `config` from `/etc/kbi/config/<server>/config` and sets `KBI_CONFIG=%d/config`. The CLI writes the file at every install (Phase 7), empty when the package declares no config keys; until then, root creates it, for example with `touch`. A missing file stops the unit (`status=243/CREDENTIALS`, tested on systemd 257), and an empty one works. No request field was added. Recorded in ADR-0029 d1.
 2. **Shim transports.**
    - `stdio` and `http-remote` units are rendered: `ExecStart=/usr/lib/kbi/kbi-shim --config %d/shim.toml` and `LoadCredential=shim.toml:…`. `shim.toml` itself is not written; it, and the HTTP fields the request lacks (remote endpoint, local port and path), come with Phase 8. Until then such units cannot start, and on a real host `verify` refuses them while `kbi-shim` is absent, which is correct.
    - `http-local` is refused: "http-local units arrive with kbi-shim's local HTTP support in Phase 8". Its loopback child needs address families and network rules no decision defines yet.
@@ -235,7 +241,7 @@ These decisions are recorded in **ADR-0029** (and ADR-0028 for path grants and R
 6. **Direct-mode ports are not enforced by units:** systemd has no outbound port filter. Recorded in `docs/notes/firewall-and-direct-mode-ports.md`, not an ADR, with the nftables direction root prefers for a later firewall component. The rendered unit's network comment says so.
 7. **Enabling, starting and restarting units are not done in section 4.** kbi-apply writes the files and reloads systemd. ADR-0010 d14 has kbi-apply enable the socket at install, and an update restarts the server; no Phase 4 section covers either, so they are to be planned with the install flow (Phase 7).
 8. **Per-agent template pairs are rendered in section 4,** as this plan's sections 3 and 4 say. architecture.md section 15 still lists them under Phase 9, and is updated at the end of the phase. Per-agent state is `StateDirectoryMode=0700`.
-9. **Package directories are named by the digest's hex part alone,** `/var/lib/kbi/packages/<server>/<hex>/` (`Layout::package_dir`): a `:` would be read as the separator in `BindReadOnlyPaths=` and `BindPaths=`. A clarification of ADR-0010 d10 and architecture.md 10.4, which did not say which form. The section 3 check (`host_state`) uses the same function. For register section 26 at the end of the phase.
+9. **Package directories are named by the digest's hex part alone,** `/var/lib/kbi/packages/<server>/<hex>/` (`Layout::package_dir`): a `:` would be read as the separator in `BindReadOnlyPaths=` and `BindPaths=`. A clarification of ADR-0010 d10 and architecture.md 10.4, which did not say which form. The section 3 check (`host_state`) uses the same function. Recorded in ADR-0029 d2.
 10. **Section 3's open questions:** the syscall-group set stays empty; capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028 d3). `checks.rs` changed accordingly.
 
 **Changed from what root agreed:**

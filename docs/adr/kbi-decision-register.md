@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0029, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0032, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -239,17 +239,28 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 |---|---|
 | A root helper that is not an MCP server, has no network and is socket-activated. It is the only writer of derived outputs, including server accounts (`kbi-mcp-<name>`) and per-agent server templates. | 0002 d3, 0010 d1, 0020 d2, d13 |
 | Requests arrive only over sockets, length-prefixed and bounded, and are identified by socket plus SO_PEERCRED. Replies are synchronous. There are no staging directories. | 0008 d10 and d11 |
+| Framing: a 4-byte big-endian length, then at most 64 KiB of JSON. An empty or oversized message is rejected and the connection closed; a truncated one closes it. Every string and key is refused if it holds a control character, before the type is read. A shared crate, `kbi-apply-protocol`, holds framing, types and the client. | 0008 d2 as amended by 0030 d1 to d3 |
+| Request types by socket: `units` takes `unit`, `per-agent-unit` and `profile`; `admin` takes `stage-package`, `install-package`, `apply-agent`, `remove-agent`, `uninstall-server` and `rerender`. | 0030 d4 |
+| Peers: `admin` admits uid 0; `units` admits uid 0 or a member of `kbi-apply-units`, by primary or supplementary group, read with `SO_PEERGROUPS`. Without the group, `units` admits only root. | 0030 d5 |
+| One request at a time across all connections. An idle connection is closed after 30 s; kbi-apply exits after 60 s without connections. | 0030 d6, d7 |
+| The audit log (`/var/lib/kbi/audit/apply.log`, 0600 in 0700, append-only, `O_NOFOLLOW`) has one JSON line per request: time, channel, peer UID and PID, request, outcome and reasons. While it cannot be written, every request is refused. | 0030 d8, d9 |
 | Sockets: `apply-units` (policy) and `apply-admin` (root CLI). The service declares `Sockets=` for both and dispatches by FD name. | 0009 d4, 0012 d12 |
 | Typed unit requests, with the field set shown in 0008 d1. Parsing is strict: unknown fields rejected, 64 KiB limit, no control characters. Socket units, core-fs drop-ins and egress units each have their own typed request. | 0008 d1 to d3 |
+| Bounds: lists 64, strings 4,096 bytes, credentials 32, entries 255 bytes; memory 16 MiB to 1 TiB, tasks 1 to 65,536, CPU 1 to 10,000 %, sessions 1 to 64. Reserved environment keys: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `NOTIFY_SOCKET`, `CREDENTIALS_DIRECTORY`, `INVOCATION_ID`, `JOURNAL_STREAM`, `MAINPID`, systemd's `*_DIRECTORY` variables, and the prefixes `LD_`, `LISTEN_`, `SYSTEMD_`, `WATCHDOG_` and `KBI_`. Paths and entries are checked as text, segment by segment. | 0008 d1 as amended by 0032 d2 to d5 |
 | Ring 0 is accepted only with a Ring 0 grant in the approval record. Shipped system servers remain static units. | 0008 d1 |
 | Capabilities come from a closed, compiled-in set, within the approval, at Ring 0 and Ring 1. Ring 2 has none. | 0008 d1 as amended by 0028 d3 |
 | `paths` must be absolute and normalized, bounded only by the approval or agent record. | 0008 d1 |
 | Requests are checked against the compiled-in ring floor and the approval record (or the agent record, for core-fs), and rejected in full if they exceed either, never clamped. | 0008 d4 |
 | The package digest must equal the approval's digest. | 0008 d5 |
+| Ring, transport and package must equal the approval's; instancing must match the request type. Direct ranges lie within approved destinations by CIDR; ports and `resolver: system` must be approved; proxied hosts match `hosts` or `auth_hosts`, with private ones inside their approved range; paths equal or lie inside approved paths; limits, capabilities, sessions and home access stay within the approval. Host state is checked last: no symlink along a path, and the entry a regular file in the installed package. | 0008 d4 as amended by 0032 d8 to d14 |
+| Profile requests: the ring equals the approval's; sampling and elicitation only where approved; per-tool limits within each tool's approval and profile limits within the largest; `max_concurrent` 1 to 16; `tool_use_policy` fixed to `own_only` and `never`. | 0032 d15 |
+| Approval records are parsed strictly (unknown fields named), capped at 256 KiB, refused if symlinked, and must name the server their file is named for. | 0032 d16 |
 | Templates are compiled in. The renderer emits directives from code, with per-directive encoders (`%%`, `$$`, quoting, path re-checks). `ExecStart` is the package entry or `kbi-shim` and never has a prefix. The directive allow-list is removed. | 0008 d6 to d9 |
 | Encoders: command-line words, `Environment=` assignments and bind paths are always double-quoted, with `\` and `"` escaped and `%` as `%%`; `$` as `$$` on command lines only; `:` as `\:` in bind paths. Control characters are refused, never written. Template text may hold `%` only as `%i` or `%d`. Ranges are written in canonical form, sizes with a suffix when exact. | 0008 d8 as amended by 0029 d8 |
 | A package `entry` contains no `\`, `"` or `'`, which systemd refuses in an executable path. | 0008 d1 as amended by 0029 d3 |
 | Accepted requests and output hashes are stored in `/var/lib/kbi/apply/`. Writes are atomic with `O_NOFOLLOW`, then `daemon-reload`. A root-edited generated file is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Only recorded paths are deleted. | 0008 d12 to d14 |
+| Records are kept per request subject, `<state>/records/<kind>/<name>.json`, 0600 in 0700. Outputs are written only under `/etc/systemd/system`, `/etc/kbi/generated` and `/etc/kbi/sampling`, every target checked before any is written. A file kbi-apply never recorded is saved aside before being replaced, a symlink is replaced rather than followed, and an edited file is saved rather than deleted on removal. Saved names are `<file>.kbi-saved-<YYYYMMDDTHHMMSSZ>`. Unchanged files are not rewritten, and `daemon-reload` runs only when a file changed. | 0008 d12 to d14 as amended by 0031 d2 to d8 |
+| Known limitation: a partly failed multi-file write leaves files out of the record, which the next apply saves aside. | 0031 d9 |
 | `rerender` re-applies stored requests after an upgrade. A request that now fails leaves the old unit in place and is reported. New and stored requests take one path: a complete check (grammar, floor, current approval, host), rendering, verification, then writing. | 0008 d15, 0029 d11 |
 | `systemd-analyze verify` runs before install, on the units staged in a private directory. A failing exit, or any output naming a rendered unit (errors and warnings alike), blocks it; output about other units on the host is ignored. CI runs golden-file, round-trip and fuzz tests on the renderer, and lints and verifies the golden units. | 0008 d16 and d17 as amended by 0029 d9 |
 | A sampling profile is the checked request without its `type`, 0640 root:kbi-kernel. Without the `kbi-kernel` group, the request is refused. | 0010 d3, 0029 d10 |
@@ -395,6 +406,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - Phase 3 holding the kernel control socket; Phase 10 as a separate phase (ADR-0025).
 - kbi-apply parsing no YAML at all; the kernel learning installed servers by parsing manifests (ADR-0027).
 - Capabilities for Ring 1 only, read literally so that Ring 0 gets none; `ProtectHome=yes` for a shared server whose path grant lies beneath `/home`; `ReadWritePaths=` and `ReadOnlyPaths=` for path grants (ADR-0028).
+- One stored record per server, and `daemon-reload` after every write (ADR-0031). Accepting a lower ring or another transport than the approval names (ADR-0032).
 - A config file only for packages that declare keys; package directories named with the `sha256:` prefix; one runtime directory shared by every per-agent instance; per-agent template rendering in Phase 9; any `systemd-analyze verify` output at install, including other units', blocking the install (ADR-0029).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
@@ -422,6 +434,8 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 ## 26. Details Revision 3 fills in without an ADR (for review)
 
 These are implementation-level details needed to write consistent units and examples. None changes an ADR decision.
+
+Items 1 to 33 predate the rule, set during Phase 4, that every decision made while implementing is recorded as an ADR (docs/plans/README.md). From Phase 4 on, implementation decisions are in ADRs (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4), not in this section.
 
 1. The kernel unit adds `SupplementaryGroups=kbi-kernel`, so the kernel can read sampling profiles (0640 root:kbi-kernel) while its primary group stays `kbi-system`. The kernel control socket is its own socket unit (`kbi-kernel-control.socket`), and the kernel service lists both sockets in `Sockets=`.
 2. During install step 5, the CLI passes the approved values from the approval record to policy, because approval records are 0600 root and policy cannot read them. Policy builds requests within those values.

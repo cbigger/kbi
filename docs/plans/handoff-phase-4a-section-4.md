@@ -26,7 +26,7 @@ These come from `docs/plans/README.md` and must be followed:
 2. **Every report lists the decisions made that the plan did not specify.** The same list goes into the plan's "Decisions made during implementation" section, under the section's heading.
 3. **Larger or blocking issues pause the work** and go back to root.
 4. **Reports are factual.** That includes mistakes in tests. Check counts before reporting them.
-5. **A decision that changes an ADR's decision needs a new ADR**, plus the `Amended by:` header line, the register update and the architecture.md update. `scripts/check-adr-headers.py` enforces the header part in CI. Details that only fill a gap go into the plan's decisions log, and into register section 26 at the end of the phase.
+5. **Every decision gets an ADR,** however small, plus the `Amended by:` header lines, the register update and the architecture.md update. `scripts/check-adr-headers.py` enforces the header part in CI. (Changed after this handoff was written: see `docs/plans/README.md`, items 5 and 8.)
 6. **Commit trailer:** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 7. **Build and test environment:**
 

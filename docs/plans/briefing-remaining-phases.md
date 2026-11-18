@@ -10,7 +10,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
   - an ADR records why. Check its `Amended by:` and `Superseded in part by:` header lines before relying on a decision in it;
   - `docs/architecture.md` (Revision 3) is the synthesis;
   - each phase follows its own `docs/plans/phase-N-plan.md`.
-- **Implementation-level decisions** made so far are in register section 26, items 1 to 33, and in each phase plan's decisions log.
+- **Implementation-level decisions** up to Phase 3 are in register section 26, items 1 to 33, and in each phase plan's decisions log. From Phase 4 on, every decision is recorded in an ADR, one per section (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4); see `docs/plans/README.md`, items 5 and 8.
 - **Phase content** is in architecture.md section 15, as amended by ADR-0025. Phase numbers are kept; merged phases point elsewhere.
 - **Every phase starts with a plan document** drawn from the register and approved by root before any code (ADR-0025 d9).
 
