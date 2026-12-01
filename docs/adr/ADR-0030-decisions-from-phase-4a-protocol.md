@@ -2,6 +2,7 @@
 
 Date: 2026-11-17
 Status: Proposed
+Amended by: ADR-0043 (d2, d7 and d8)
 Amends: ADR-0008 d2 (the message limit is fixed at 64 KiB, with the framing and its failure handling)
 Source: docs/plans/phase-4-plan.md, section 1 decisions log (committed as `c51937d`), checked against the code; recorded as an ADR at root's instruction that every decision gets one
 

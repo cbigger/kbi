@@ -36,7 +36,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
 
 - **Section 4, rendering:** done; its decisions are in the Phase 4 plan's log. Root's answers there also settle the syscall groups, Ring 0 capabilities (ADR-0028) and the package-directory naming.
 - **Section 5, packages:**
-  - sources: ADR-0010 d7 to d11; ADR-0021 d1 to d3; architecture.md 10.4; register section 17;
+  - sources: ADR-0010 d7 to d11; ADR-0021 d1 to d3; ADR-0043 (root's decisions from the scope check); architecture.md 10.4; register section 17;
   - write our own strict tar reader;
   - the archive arrives as a file descriptor over SCM_RIGHTS;
   - quarantine, then install by digest, with expiry;

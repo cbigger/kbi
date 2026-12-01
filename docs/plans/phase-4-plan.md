@@ -23,7 +23,7 @@ This is the largest phase in the plan: about ten sections, against four to seven
 - **Phase 4a, kbi-apply's core.** Protocol, outputs, rendering and packages. Root-only machinery, testable almost entirely in the test suite.
 - **Phase 4b, accounts and integration.** Accounts and agent records, the kernel's control socket and catalog, `kbi agent`, and `kbi platform install`. This is what makes kbi-apply visible to agents and root, and what the live checks exercise.
 
-Each half gets its own decisions log and live checks. The numbering stays Phase 4 (ADR-0025 d1).
+Each half gets its own decisions log. The numbering stays Phase 4 (ADR-0025 d1). Phase 4a's root-only checks run with 4b's in section 10 (ADR-0043 d15).
 
 ## Sections
 
@@ -52,7 +52,7 @@ Each half gets its own decisions log and live checks. The numbering stays Phase 
 5. **Packages** (ADR-0010 d7 to d11; ADR-0021 d1 to d3):
    - the archive is passed as a file descriptor over `admin` (SCM_RIGHTS), with SHA-256 computed while reading;
    - the strict tar reader;
-   - quarantine at `/var/lib/kbi/quarantine/<digest>/` (0755);
+   - quarantine at `/var/lib/kbi/quarantine/<hex>/` (0755; ADR-0043 d10);
    - install by atomic rename to `/var/lib/kbi/packages/<server>/<digest>/`, only for the approved digest;
    - expiry of quarantine entries after 24 hours;
    - hostile archive fixtures.
@@ -113,7 +113,7 @@ These two needed root's decision:
 
 These are my calls unless you say otherwise:
 
-3. **Split Phase 4 into 4a and 4b** as above, each with its own decisions log and live checks.
+3. **Split Phase 4 into 4a and 4b** as above, each with its own decisions log and live checks. (Amended by ADR-0043 d15: 4a's root-only checks run with 4b's in section 10.)
 4. **The tar reader is our own**: a small ustar and pax reader that accepts only what ADR-0010 d9 allows. It is root-run parsing of untrusted input, so its whole surface stays small, auditable and fuzzable. The `tar` crate is general-purpose and would need its permissiveness filtered afterwards.
 5. **Fuzzing now means hostile fixtures in the test suite**: hostile request fields, hostile archives and malformed messages, run in CI. Coverage-guided fuzz targets, which need a nightly toolchain, are Phase 14.
 6. **Control-socket messages** are newline-delimited JSON, one-way and small: `agent-changed {user}`, `agent-removed {user}`, `server-changed {server}`. The kernel maps a user to a UID through NSS, off the router. `kbi agent refresh` sends `agent-changed` directly, since root can open the socket.
@@ -289,3 +289,10 @@ These decisions are recorded in **ADR-0029** (and ADR-0028 for path grants and R
     - enabling and restarting units (item 7);
     - the generated catalog (Phase 4b section 7);
     - removing the old templates (item 12).
+
+### 4a section 5: packages
+
+**Root's decisions in the scope check** (2026-11-30 and 2026-12-01) are recorded in **ADR-0043**, before coding: POSIX ustar and pax only, with the pax keys GNU tar and Python write accepted and ignored; `git archive`'s comment-only global header; `.` components dropped; the descriptor read with `recvmsg` and only with `stage-package`; one request at a time, with a 30-second archive read timeout; quarantine entries named by hex and unpacked in a private staging directory; expiry swept on every stage request; no output record for packages, and a removal function limited to `packages/<server>/<hex>/`; `result` in audit records; Phase 4a's root-only checks in section 10.
+
+Decisions made while building the section are recorded in a further ADR, committed with it.
+

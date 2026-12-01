@@ -2,6 +2,7 @@
 
 Date: 2026-11-05
 Status: Proposed
+Amended by: ADR-0043 (d1)
 Amends: ADR-0010 d3, d9 and d12 (quarantine modes and registry access); ADR-0012 d14 and d15 (private destinations against the unit-level deny list); ADR-0016 d3 (agent egress private destinations); ADR-0017 d9 (sampling degraded mode); architecture.md Revision 3 sections 3.3, 3.6, 10 and Appendix A
 Source: kbi-decision-register.md section 27, items 1 to 3
 

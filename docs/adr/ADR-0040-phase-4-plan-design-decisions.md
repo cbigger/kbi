@@ -2,6 +2,7 @@
 
 Date: 2026-11-17
 Status: Proposed
+Amended by: ADR-0043 (d1)
 Source: docs/plans/phase-4-plan.md, "Design decisions" 3 to 8, accepted by root as proposed on 2026-11-11; recorded as an ADR at root's instruction that every decision gets one (docs/plans/README.md, item 5)
 
 ## Context

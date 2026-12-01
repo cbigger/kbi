@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0042 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0043 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -28,6 +28,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Path grants and Ring 0 capabilities.** Path grants are binds. A shared server with a grant under a home directory gets `ProtectHome=tmpfs`, and Ring 2 hides a directory holding a grant with an empty tmpfs rather than making it inaccessible, so a grant beneath a hidden directory is not silently unreachable. Capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028; 3.4, 3.9).
+- **Packages: root's decisions before section 5.** POSIX ustar and pax only, with the pax keys common tools write; `git archive`'s comment header; `./` paths; the descriptor read with `recvmsg`; quarantine entries named by hex and staged privately; expiry swept on every stage; no output record for packages; `result` in audit records; Phase 4a's root-only checks with 4b's (ADR-0043; 3.4, 10.4).
 - **Revision 3's own details as an ADR.** The sixteen details written when this revision was assembled, kept until now only in register section 26, are recorded as ADR-0042. None changes a decision.
 - **Verification stays on Debian.** The planned run on a second distribution is dropped. The userdb back end is checked on a Debian host with `systemd-userdbd` installed (ADR-0041; Appendix A).
 - **Earlier phases' decisions as ADRs.** Every decision of Phases 1 to 3, and the Phase 4 plan's design decisions 3 to 8, kept until now in plans and register section 26, is recorded as an ADR (ADR-0033 to ADR-0040).
@@ -667,7 +668,7 @@ WantedBy=kbi.target
 7. **Root's changes.** A generated file that root edited is saved as `<file>.kbi-saved-<timestamp>` and regenerated. Drop-ins kbi-apply did not write are never touched.
 8. **Re-rendering.** `rerender` re-applies all stored requests after a platform upgrade. A request that no longer passes leaves the old unit in place and is reported.
 9. **Notification.** The kernel is notified on the control socket after any change that affects it.
-10. **Audit.** Every request, accepted or rejected, is appended to `/var/lib/kbi/audit/apply.log`.
+10. **Audit.** Every request, accepted or rejected, is appended to `/var/lib/kbi/audit/apply.log`, with the reply's result when it has one, such as a staged archive's digest (ADR-0043 d14).
 
 ### 3.5 Per-agent core-fs
 
@@ -1981,7 +1982,7 @@ No directory has two writers. The table is kept machine-readable in `spec/file-o
 | `/etc/systemd/system/kbi-sampling.service.d/50-kbi-network.conf` | kbi-apply | sampling approval record | approval | systemd |
 | `/var/lib/kbi/per-agent/<server>/<user>/` | the instance | the instance | none | the instance |
 | `/var/lib/kbi/apply/` (0700 root) | kbi-apply | accepted requests and hashes | none | kbi-apply |
-| `/var/lib/kbi/quarantine/<digest>/` (0755 root) | kbi-apply | staged archive | tar rules | registry, by path |
+| `/var/lib/kbi/quarantine/<hex>/` (0755 root) | kbi-apply | staged archive | tar rules | registry, by path |
 | `/var/lib/kbi/audit/apply.log` | kbi-apply | its own decisions | append-only | root |
 | Rotated tokens in a server's StateDirectory | shim | seed credential and refresh | seed hash | shim |
 | `/var/lib/kbi/kernel/listings/` | kernel | live listings | none | kernel |
@@ -1993,16 +1994,19 @@ There is no `/etc/kbi/servers/`. Secrets are 0600 root inside 0700 directories a
 
 A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-manifest.yaml` and the `SKILL.md` resource at its root. The CLI accepts compressed archives and decompresses them before handing them over. kbi-apply never decompresses and parses no package-supplied YAML; it reads root-authored records only (ADR-0010 d7, ADR-0027 d1).
 
-1. **Handover.** The CLI passes the archive to kbi-apply as an open file descriptor (SCM_RIGHTS), never as a path. kbi-apply computes its SHA-256 digest while reading.
-2. **Strict unpacking** into `/var/lib/kbi/quarantine/<digest>/`:
-   - **Accepted:** regular files, directories, and relative symlinks that stay inside the tree.
-   - **Rejected:** absolute or escaping symlinks, hardlinks, devices, FIFOs, sockets, paths with `..`, absolute paths and non-UTF-8 paths. Any one rejected entry rejects the whole archive.
-   - **Normalized:** setuid, setgid and sticky bits are stripped. Files become 0644, or 0755 if any execute bit was set. Directories become 0755. Everything is owned by root:root.
+1. **Handover.** The CLI passes the archive to kbi-apply as an open file descriptor (SCM_RIGHTS) with the `stage-package` request, never as a path. The descriptor must be a regular file or a pipe. kbi-apply reads the admin socket with `recvmsg`, so a descriptor is never silently dropped, and rejects one sent with any other request. It computes the archive's SHA-256 digest while reading, and gives up after 30 seconds without data (ADR-0043 d8, d9).
+2. **Format.** Headers must carry the POSIX magic. GNU-format archives, which plain `tar -cf` writes on GNU systems, are rejected with an error naming `tar --format=pax`. Pax headers may hold `path`, `linkpath` and `size`, which are used, and `mtime`, `atime`, `ctime`, `uid`, `gid`, `uname` and `gname`, which are ignored; any other key rejects the archive. A pax global header is accepted only when it holds `comment` alone, as `git archive` writes. Only zero bytes may follow the end-of-archive marker (ADR-0043 d1 to d3, d7).
+3. **Strict unpacking** into `/var/lib/kbi/quarantine/<hex>/`, named by the digest's hex part:
+   - **Accepted:** regular files, directories, and relative symlinks that stay inside the tree. `.` path components are dropped, so `./a.txt` is `a.txt`.
+   - **Rejected:** absolute or escaping symlinks, hardlinks, devices, FIFOs, sockets, paths with `..`, absolute paths and non-UTF-8 paths, and a repeated path other than an existing directory. Any one rejected entry rejects the whole archive.
+   - **Normalized:** setuid, setgid and sticky bits are stripped. Files become 0644, or 0755 if any execute bit was set. Directories become 0755, and missing parents are created. Everything is owned by root:root. Timestamps are not kept.
    - **Limits:** 1 GiB total, 100,000 entries, 255-byte paths, depth 32.
    - **File creation:** every file is created with `openat` relative to a directory descriptor, with `O_NOFOLLOW`, `O_EXCL` and `O_CREAT`.
+   - **Staging:** the archive is unpacked into a private `.staging-*` directory (0700) and renamed to its entry only when complete, so the registry never sees a partial package (ADR-0043 d4 to d6, d10).
    - **Modes:** quarantine directories are 0755, so the registry reads staged packages directly. A staged package is readable by local users, by design (ADR-0021 d1 to d3).
-3. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part without `sha256:`, because a `:` would be read as a separator in systemd's bind directives (ADR-0029 d2). It is done only when the approval record names that digest. Quarantine entries that are not installed expire after 24 hours.
-4. **Units** reference the digest directory directly; there is no `current` link. An update installs the new digest alongside the old one, re-renders, restarts, and then removes the old directory. A failed update leaves the old version running.
+4. **Expiry.** Entries not installed within 24 hours, by their directory's modification time, are removed at the start of every `stage-package` request, and at boot from Phase 4b. Staging a digest already in quarantine returns the existing entry and resets its age (ADR-0043 d11).
+5. **Install** is an atomic rename to `/var/lib/kbi/packages/<server>/<hex>/`, named by the digest's hex part without `sha256:`, because a `:` would be read as a separator in systemd's bind directives (ADR-0029 d2). It is done only when the approval record names that digest. Installing an installed digest is accepted; a digest not in quarantine must be staged again. The packages directory is its own record: removal deletes only `packages/<server>/<hex>/`, without following links or crossing mounts (ADR-0043 d12, d13).
+6. **Units** reference the digest directory directly; there is no `current` link. An update installs the new digest alongside the old one, re-renders, restarts, and then removes the old directory. A failed update leaves the old version running.
 
 ### 10.5 Install
 
@@ -2119,7 +2123,7 @@ Installing a server again under the same name later is an ordinary new install w
 
 /var/lib/kbi/                           # 0755 root
 ├── packages/<server>/<hex>/            # root-owned, read-only to servers; named by the digest's hex part
-├── quarantine/<digest>/                # 0755; staged archives (expire after 24 h)
+├── quarantine/<hex>/                   # 0755; staged archives (expire after 24 h)
 ├── apply/                              # 0700; accepted requests and output hashes
 ├── audit/apply.log                     # kbi-apply audit trail
 ├── kernel/listings/<server>.json       # kernel listing cache (StateDirectory=kbi/kernel)
@@ -2720,5 +2724,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0040 | Phase 4 plan design decisions 3 to 8 |
 | 0041 | Fedora is not a target distribution |
 | 0042 | Details filled in when Revision 3 was assembled |
+| 0043 | Root's decisions for Phase 4a section 5 (packages), before coding |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0042 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0043 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
