@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0041, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0042, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -28,6 +28,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | There is no development or non-systemd running mode. The kernel takes its sockets from systemd and uses the fixed `/run/kbi` layout; `kbi connect` has no socket override. Only the test suite runs the driver on temporary paths, through its parameters. | 0026 d4 |
 | The kernel is an I/O-free router, `Router::handle(Input) -> Vec<Output>`, inside an async driver that does all I/O. The old kernel was rewritten in place. | 0033 d1, d2 |
 | kbi-apply's functions take their directories, and the UID treated as root, as parameters for the test suite only; what needs root is checked live in a VM. | 0040 d6 |
+| System-server tool sets: policy keeps `build_requests` (root CLI only) and `show_policy`; the registry keeps `validate_package`, `search`, `get_manifest`, `list_installed` and `forget` (root CLI only); agent-gateway exposes no tools beyond the kernel's profile request, and `group_resolve.rs` is dropped. | 0042 d14 |
 
 ## 3. Server transport contract
 
@@ -139,6 +140,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Tool-use validation looks names up in the routing table and never splits on a separator. | 0018 d11 |
 | Cross-service tool use in sampling is never allowed. Scope is at most the server's own tools. | Revision 2 manifest and profile, README |
 | Profiles are written by kbi-apply from policy's typed request, checked against the approval's sampling and elicitation scope, reloaded live on notification, and Ring 2 has them disabled unless approved. | 0010 d3 and d17 |
+| The `confirmation` block is absent from the manifest and profile schemas until its enforcement is decided (section 24). | 0042 d13 |
 
 ## 10. Kernel runtime
 
@@ -233,6 +235,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | The `tier1` schema is now a list of `{server, tools}`, a breaking change. | 0012 d17 |
 | `list_namespace_tools` applies the exec gate. | 0012 d18 |
 | The README and the architecture overview state the purpose. `docs/agent-integration.md` explains KBI instructions. | 0019 d12 |
+| Agent-gateway reads server summaries from installed manifests, which are world-readable under `/var/lib/kbi/packages/`. | 0042 d3, 0027 |
 
 ## 15. Listings
 
@@ -299,6 +302,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Every new digest needs approval. The CLI shows the privilege diff: one confirmation if nothing widens, otherwise each widened item is approved. | 0010 d15 |
 | Uninstall flow: remove the server from agent records, then kbi-apply removes units, files, profile, group and packages, then the CLI archives the approval and config to `/etc/kbi/archive/<name>/<timestamp>/`, then the kernel and registry are notified. | 0010 d16 |
 | Sampling changes edit the approval record. Policy resubmits, kbi-apply writes, the kernel reloads. On notification failure the kernel keeps the old profile and doctor reports it. | 0010 d17 |
+| At install, the CLI passes the approved values from the approval record to policy, which cannot read it; policy builds requests within them. | 0042 d2 |
 
 ## 18. Unit and sandbox rules
 
@@ -320,6 +324,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Fedora is not a target distribution: no spike or live runs there, and no Fedora-specific instructions in KBI's documents. The userdb back end is verified on a Debian host with `systemd-userdbd` installed. | 0041 d1 to d3 |
 | Configuration and secrets come through LoadCredential. | Revision 2 conventions, 0010 d4 |
 | Server units are not ordered after the kernel. | Revision 2 conventions |
+| The kernel unit has `SupplementaryGroups=kbi-kernel` (primary group `kbi-system`) and both sockets in `Sockets=`, the control socket being its own unit, `kbi-kernel-control.socket`. `kbi-apply-boot.service`, a oneshot ordered before the kernel, applies agent records at boot. Generated units say "GENERATED BY kbi-apply". | 0042 d1, d12, d16 |
 
 ## 19. Network
 
@@ -338,6 +343,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | A root agent's core-fs has no network mode. | 0016 d4 |
 | OAuth consent is a root CLI action only. `kbi server auth` performs discovery and records `auth_hosts`. The egress allow-list is `hosts` plus `auth_hosts`. | 0005 d10, 0016 d5 and d6 |
 | The shim stores rotated tokens in its StateDirectory, keyed by a hash of the seed credential. A new seed discards the stored token. | 0016 d7 and d8 |
+| The postgres example uses `localhost`, resolved through `/etc/hosts`, so it needs no `resolver: system`. | 0042 d10 |
 
 ## 20. Core-fs
 
@@ -349,6 +355,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | A root agent's instance comes from a separate template with no sandbox. | 0014 d12 |
 | Read tools for every agent. `write_file` and `execute_command` require exec, checked at listing, at calls and in `list_namespace_tools`. | 0003 d5, 0010 d18, 0012 d18 |
 | Revoking exec terminates running commands and fails pending writes. | 0009 d12 |
+| The core-fs template omits `Group=`, so the account's primary group applies. Path grants are binds (now the rule for every server unit, 0028 d1). The root agent's core-fs is an instance-specific unit, `kbi-core-fs@root.service`, rendered by kbi-apply. In proxied mode the drop-in has `Requires=` and `After=` on `kbi-agent-egress@<user>.socket`. | 0042 d4 to d6, d15 |
 
 ## 21. Configuration files
 
@@ -358,6 +365,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | kernel.toml loses `socket_pattern`, `tool_name_max`, `tool_collision`, `[security]`, `[tasks]`, `dbus_address` and `pid_file`. | 0011 d2, 0013 d11, 0018 d12 |
 | Every file path comes from config. Unknown keys produce a warning, and `kbi doctor` reports them. | 0018 d12 and d13 |
 | apply.toml loses `[staging]`, `account_requests` and the UID range. | 0008 d10, 0009, 0011 |
+| `kernel.toml` has `policy_cache_ttl_secs` in `[permissions]`, and no `[security]`, `[boot]`, `[per_agent]` or `[systemd]` tables. Listing caps, the summary length and the downstream-instructions cap are compiled in. `apply.toml` has `[accounts] backend` (default `shadow`) and `home_base`, set by platform install. | 0042 d7, d8, d11 |
 
 ## 22. CLI
 
@@ -368,6 +376,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | `kbi server start`, `stop` and `restart` invoke `systemctl` as root. | 0012 d13 |
 | `kbi uninstall <server> [--purge]` keeps the server's state unless `--purge` is given. `kbi sampling configure <provider> [--endpoint <url>]` writes the sampling approval. | 0020 d10, 0021 d4 |
 | Admin operations never go through `kernel.sock`. | 0009 d11, 0010 d13 |
+| `kbi tier hide` and `kbi tier unhide` edit the `hide` lists; the CLI is the writer of `tiers.yaml`. | 0042 d9 |
 
 ## 23. Implementation phases (approved for Revision 3)
 
@@ -452,7 +461,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 
 These are implementation-level details needed to write consistent units and examples. None changes an ADR decision.
 
-Items 1 to 33 predate the rule, set during Phase 4, that every decision made while implementing is recorded as an ADR (docs/plans/README.md). From Phase 4 on, implementation decisions are in ADRs (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4), not in this section. The phase-implementation items below are also recorded as ADRs: items 17 to 22 and 27 in ADR-0033, items 23 to 26 in ADR-0034, item 28 in ADR-0036, items 30 and 31 in ADR-0037, items 29 and 32 in ADR-0038, and item 33 in ADR-0039. Where an item and its ADR differ, the ADR is right.
+Items 1 to 33 predate the rule, set during Phase 4, that every decision made while implementing is recorded as an ADR (docs/plans/README.md). From Phase 4 on, implementation decisions are in ADRs (ADR-0029 to ADR-0032 for Phase 4a sections 1 to 4), not in this section. The phase-implementation items below are also recorded as ADRs: items 17 to 22 and 27 in ADR-0033, items 23 to 26 in ADR-0034, item 28 in ADR-0036, items 30 and 31 in ADR-0037, items 29 and 32 in ADR-0038, and item 33 in ADR-0039. Items 1 to 16, written when Revision 3 was assembled, are recorded in ADR-0042, where decision N is item N. Where an item and its ADR differ, the ADR is right.
 
 1. The kernel unit adds `SupplementaryGroups=kbi-kernel`, so the kernel can read sampling profiles (0640 root:kbi-kernel) while its primary group stays `kbi-system`. The kernel control socket is its own socket unit (`kbi-kernel-control.socket`), and the kernel service lists both sockets in `Sockets=`.
 2. During install step 5, the CLI passes the approved values from the approval record to policy, because approval records are 0600 root and policy cannot read them. Policy builds requests within those values.

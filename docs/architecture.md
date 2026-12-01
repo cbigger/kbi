@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0041 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0042 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -28,6 +28,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Path grants and Ring 0 capabilities.** Path grants are binds. A shared server with a grant under a home directory gets `ProtectHome=tmpfs`, and Ring 2 hides a directory holding a grant with an empty tmpfs rather than making it inaccessible, so a grant beneath a hidden directory is not silently unreachable. Capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028; 3.4, 3.9).
+- **Revision 3's own details as an ADR.** The sixteen details written when this revision was assembled, kept until now only in register section 26, are recorded as ADR-0042. None changes a decision.
 - **Verification stays on Debian.** The planned run on a second distribution is dropped. The userdb back end is checked on a Debian host with `systemd-userdbd` installed (ADR-0041; Appendix A).
 - **Earlier phases' decisions as ADRs.** Every decision of Phases 1 to 3, and the Phase 4 plan's design decisions 3 to 8, kept until now in plans and register section 26, is recorded as an ADR (ADR-0033 to ADR-0040).
 - **Decisions from kbi-apply's protocol, outputs and checks (Phase 4a sections 1 to 3).** The framing, peer rules and audit log; records per request subject, foreign files saved aside, and reloads only on change; request bounds, reserved environment keys, equality with the approval's ring, transport and package, and strict approval records (ADR-0030, ADR-0031, ADR-0032; 3.4).
@@ -2718,5 +2719,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0039 | Decisions made while implementing Phase 3 section 4 (live-host checks), and the fix found by its first run |
 | 0040 | Phase 4 plan design decisions 3 to 8 |
 | 0041 | Fedora is not a target distribution |
+| 0042 | Details filled in when Revision 3 was assembled |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0041 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0042 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
