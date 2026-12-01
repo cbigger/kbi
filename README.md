@@ -122,7 +122,7 @@ MCP lets servers ask the client to run an LLM completion (sampling) or to ask th
 ## Requirements
 
 - Linux with systemd 250 or later. Accounts use shadow-utils by default; systemd-userdb (nss-systemd with systemd-userdbd) is an option chosen at install.
-- systemd-resolved, active, with `/etc/resolv.conf` served by its stub (`127.0.0.53`). All network access goes through egress proxies that resolve names through the stub (ADR-0024). Fedora and Ubuntu enable it by default; on Debian, install the `systemd-resolved` package.
+- systemd-resolved, active, with `/etc/resolv.conf` served by its stub (`127.0.0.53`). All network access goes through egress proxies that resolve names through the stub (ADR-0024). Ubuntu enables it by default; on Debian, install the `systemd-resolved` package.
 - Rust toolchain, for building from source.
 
 ## Using KBI (target workflow)

@@ -2,7 +2,7 @@
 
 Date: 2026-11-08
 Status: Proposed
-Amended by: ADR-0024 (the resolver check is required, not skippable)
+Amended by: ADR-0024 (the resolver check is required, not skippable); ADR-0041 (the Fedora run is dropped)
 Amends: ADR-0009 d14 and d15 (account back end and its detection), ADR-0010 d3 (ownership table rows for accounts), ADR-0013 d8 (minimum wire-name budget), ADR-0014 d14 (kbi-apply writable paths); architecture.md Revision 3 sections 3.4, 6.1, 6.2, 9.3, 11 and Appendix A
 Source: results of `scripts/spikes/systemd-behaviour.sh` in a disposable Debian 13 VM (systemd 257.13); design review following the results; the wire-name edge case found while implementing `kbi-names`
 

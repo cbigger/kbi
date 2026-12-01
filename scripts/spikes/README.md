@@ -16,9 +16,9 @@
 Only a Debian 13 host has been available so far. Before relying on the
 following, run the script on a host that has them:
 
-- **Fedora** (or another distribution with systemd-userdbd and nss-systemd
-  enabled by default): whether the userdb back end works out of the box there
-  (ADR-0022 d5).
+- **A Debian host with `systemd-userdbd` installed** and its socket active:
+  the `userdb-dropins` check, which only matters for the optional userdb
+  account back end (ADR-0022 d5, ADR-0041).
 - **A host running systemd-resolved**: the `resolver-*` checks. systemd-resolved
   is a platform requirement (ADR-0024): every egress proxy resolves through its
   stub at `127.0.0.53`. These checks fail on a host without it and must pass

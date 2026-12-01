@@ -1,7 +1,7 @@
 # KBI Decision Register
 
 Date: 2026-11-05
-Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0040, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
+Purpose: a single list of the decisions currently in force across ADR-0001 to ADR-0041, organized by topic, as the reference for architecture.md Revision 3. The ADRs remain the authoritative record and are unchanged. Each entry cites its source as `ADR-number dN`, meaning decision N of that ADR. Where a later ADR changed an earlier one, only the current form is listed, and the superseded form appears in section 25.
 
 Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inconsistencies noticed while compiling this register. They need review.
 
@@ -317,6 +317,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 | Core-fs has `KBI_ROLE=agent-fs`, not `KBI_RING=0`. | 0012 d16 |
 | CI verifies units against an installed tree or with stub executables. | 0012 d20 |
 | Verified on Debian 13 with systemd 257: two sockets through `Sockets=`; socket binds into `RuntimeDirectory=` for static and dynamic users, and the egress directory is unreachable without the bind; `ProtectHome=tmpfs` with a home bind; `User=%i` templates; instance-specific overrides; Ring 2 mounts; `StateDirectory=` ownership adjusted recursively when a unit's static account changes. `scripts/spikes/systemd-behaviour.sh` is run again per target distribution. | 0022 d1 to d3 |
+| Fedora is not a target distribution: no spike or live runs there, and no Fedora-specific instructions in KBI's documents. The userdb back end is verified on a Debian host with `systemd-userdbd` installed. | 0041 d1 to d3 |
 | Configuration and secrets come through LoadCredential. | Revision 2 conventions, 0010 d4 |
 | Server units are not ordered after the kernel. | Revision 2 conventions |
 
@@ -424,6 +425,7 @@ Sections 26 and 27 list details that Revision 3 fills in without an ADR, and inc
 - One stored record per server, and `daemon-reload` after every write (ADR-0031). Accepting a lower ring or another transport than the approval names (ADR-0032).
 - A config file only for packages that declare keys; package directories named with the `sha256:` prefix; one runtime directory shared by every per-agent instance; per-agent template rendering in Phase 9; any `systemd-analyze verify` output at install, including other units', blocking the install (ADR-0029).
 - systemd-resolved as optional, and "without resolved, direct-mode servers use literal addresses" as the fallback (ADR-0024).
+- A verification run on Fedora (ADR-0022, "Verification needed") (ADR-0041).
 - `tier1_gated` in `tiers.yaml`, in either its Revision 2 form (`requires_group`) or as extra exec gates. An existing key produces a warning and is ignored (ADR-0023).
 - The polkit rule and any kernel unit control (0002 d2).
 - Staging directories, the directive allow-list, and policy rendering unit text (0002 d4 and d5).

@@ -121,5 +121,5 @@ Each line names its sources. "Arch" means architecture.md.
 - **`spec/sampling-profile-schema.json` is empty.** Fill it by Phase 11.
 - **Appendix A:** what is verified and what is not.
   - Verified: template socket activation, per-agent socket directories, and most ADR-0022 items.
-  - Still to run: the systemd-resolved checks, and a Fedora run.
+  - Still to run: the systemd-resolved checks, which are mandatory before Phase 8 (ADR-0024); and the userdb check on a Debian host with `systemd-userdbd` installed, which matters only for the optional userdb back end (ADR-0041).
 - **Known limitation, Phase 4 section 2 log item 9:** a partially failed multi-file write leaves unrecorded files, which are saved aside on the next apply. Root accepted it for now.

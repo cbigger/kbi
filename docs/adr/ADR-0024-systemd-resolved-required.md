@@ -2,6 +2,7 @@
 
 Date: 2026-11-09
 Status: Proposed
+Amended by: ADR-0041 (the note on Fedora in Consequences)
 Amends: ADR-0012 d8 (resolver access described as an option); ADR-0022 (the resolver check recorded as skipped); architecture.md Revision 3 sections 3.7, 3.8 and Appendix A, and the README's requirements
 Source: review of the open spike items after Phase 1
 
