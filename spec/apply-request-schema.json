@@ -1,12 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kbi.dev/spec/apply-request-schema.json",
-  "title": "kbi-apply requests on the units socket",
-  "description": "Typed requests from policy (ADR-0008 d1 to d3, ADR-0020 d13, architecture.md section 5). Framed as a 4-byte big-endian length and at most 64 KiB of JSON. Every string, keys included, must be free of control characters. Unknown fields are rejected. kbi-apply checks every field against its grammar, the compiled-in ring floor and the server's approval record, and rejects a request that exceeds either in full. The Rust types in apply/src/requests.rs are authoritative; a test parses each example below through them.",
+  "title": "kbi-apply requests",
+  "description": "Typed requests: from policy on the units socket (ADR-0008 d1 to d3, ADR-0020 d13, architecture.md section 5), and package requests from the root CLI on the admin socket (ADR-0010 d8 to d10, ADR-0043). Framed as a 4-byte big-endian length and at most 64 KiB of JSON. Every string, keys included, must be free of control characters. Unknown fields are rejected. kbi-apply checks every field against its grammar, the compiled-in ring floor and the server's approval record, and rejects a request that exceeds either in full. The Rust types in apply/src/requests.rs are authoritative; a test parses each example below through them.",
   "oneOf": [
     { "$ref": "#/$defs/unit" },
     { "$ref": "#/$defs/per-agent-unit" },
-    { "$ref": "#/$defs/profile" }
+    { "$ref": "#/$defs/profile" },
+    { "$ref": "#/$defs/stage-package" },
+    { "$ref": "#/$defs/install-package" }
   ],
   "$defs": {
     "server": { "type": "string", "description": "Server-name grammar (ADR-0011); not a shipped name." },
@@ -140,6 +142,26 @@
         "elicitation_enabled": { "type": "boolean" },
         "tools_with_elicitation": { "type": "object" }
       }
+    },
+    "stage-package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "description": "Admin socket. Stage a package archive into quarantine. The archive is the request's one file descriptor, sent as SCM_RIGHTS with the frame: an uncompressed POSIX tar archive, as a regular file or a pipe open for reading (ADR-0010 d7 and d8, ADR-0043 d8). The reply's result gives the archive's digest, its entry count and size, whether it was already staged, and how many quarantine entries were swept.",
+      "properties": {
+        "type": { "const": "stage-package" }
+      }
+    },
+    "install-package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "server", "digest"],
+      "description": "Admin socket. Install a staged package: rename quarantine/<hex>/ to packages/<server>/<hex>/, only when the server's approval record names this digest (ADR-0010 d10, ADR-0043 d12).",
+      "properties": {
+        "type": { "const": "install-package" },
+        "server": { "$ref": "#/$defs/server" },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "description": "Must equal the approval record's digest." }
+      }
     }
   },
   "examples": [
@@ -183,6 +205,8 @@
       "content_policy": { "system_prompt_allowed": true, "max_message_chars": 10000 },
       "elicitation_enabled": false,
       "tools_with_elicitation": {}
-    }
+    },
+    { "type": "stage-package" },
+    { "type": "install-package", "server": "postgres", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
   ]
 }

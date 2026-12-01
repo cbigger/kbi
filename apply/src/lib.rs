@@ -13,6 +13,7 @@ pub mod audit;
 pub mod checks;
 pub mod layout;
 pub mod outputs;
+pub mod package;
 pub mod peer;
 pub mod render;
 pub mod requests;

@@ -2,6 +2,7 @@
 
 Date: 2026-12-01
 Status: Proposed
+Amended by: ADR-0044 (d7 and d8)
 Amends: ADR-0010 d7 to d10 (the archive format, the handover, the strict reader and quarantine expiry made specific; quarantine entries named by the digest's hex part); ADR-0021 d1 (quarantine entries named by hex); ADR-0030 d2, d7 and d8 (a file descriptor on the admin socket, the archive read timeout, and `result` in audit records); ADR-0040 d1 (Phase 4a's root-only checks run with Phase 4b's); architecture.md Revision 3 sections 3.4, 6.2, 10.4, 15 and the ownership table
 Source: the scope check for Phase 4a section 5 (docs/plans/phase-4-plan.md, section 5), and root's answers on 2026-11-30 and 2026-12-01; recorded before coding at root's rule that every decision gets an ADR (docs/plans/README.md, items 2 and 5)
 

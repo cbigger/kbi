@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use kbi_apply::outputs::{FileSpec, Outputs, RecordKey, Systemd};
 use kbi_apply::peer::PeerRules;
 use kbi_apply::{serve_with, ApplyConfig, Layout, NoRenderers, Render, Renderer, Verify};
-use kbi_apply_protocol::{call, read_frame, Reply, MAX_MESSAGE};
+use kbi_apply_protocol::{call, call_with_fd, read_frame, Reply, MAX_MESSAGE};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -110,6 +110,7 @@ fn start_full(
         rules,
         idle_exit,
         read_timeout: Duration::from_secs(5),
+        packages: Default::default(),
     };
     let task = tokio::spawn(serve_with(
         Some(units),
@@ -375,6 +376,7 @@ fn start_rendering(verify: Verifier) -> Running {
         rules: us(),
         idle_exit: None,
         read_timeout: Duration::from_secs(5),
+        packages: Default::default(),
     };
     let render = Box::new(Renderer::new(config.layout.clone()));
     let task = tokio::spawn(serve_with(
@@ -548,6 +550,149 @@ async fn rerender_checks_stored_requests_against_the_current_approval() {
     assert_eq!(
         r.result.unwrap()["rerendered"],
         json!([{"record":"unit/postgres","changed":false}])
+    );
+    k.task.abort();
+}
+
+/// A small valid archive: one file, in POSIX ustar form.
+fn tiny_archive() -> Vec<u8> {
+    let mut h = [0u8; 512];
+    h[..5].copy_from_slice(b"hello");
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(b"00000000003\0");
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[156] = b'0';
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|&c| u32::from(c)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut v = h.to_vec();
+    let mut data = b"hi\n".to_vec();
+    data.resize(512, 0);
+    v.extend(data);
+    v.extend([0u8; 1024]);
+    v
+}
+
+fn archive_fd(bytes: &[u8]) -> std::fs::File {
+    use std::io::{Seek, Write};
+    let mut f = tempfile::tempfile().unwrap();
+    f.write_all(bytes).unwrap();
+    f.rewind().unwrap();
+    f
+}
+
+#[tokio::test]
+async fn packages_are_staged_over_the_admin_socket_and_audited_with_their_digest() {
+    use std::os::unix::io::AsFd;
+    let k = start(us(), None);
+    let file = archive_fd(&tiny_archive());
+    let r = call_with_fd(&k.admin(), &json!({"type":"stage-package"}), file.as_fd())
+        .await
+        .unwrap();
+    assert!(r.accepted, "{:?}", r.reasons);
+    let result = r.result.unwrap();
+    let digest = result["digest"].as_str().unwrap().to_string();
+    assert!(digest.starts_with("sha256:"));
+    assert_eq!(result["entries"], 1);
+    assert_eq!(result["existing"], false);
+    let hex = &digest[7..];
+    assert_eq!(
+        std::fs::read_to_string(k.dir.path().join("quarantine").join(hex).join("hello")).unwrap(),
+        "hi\n"
+    );
+
+    // Install it, once root's approval names the digest.
+    std::fs::create_dir_all(k.dir.path().join("approvals")).unwrap();
+    std::fs::write(
+        k.dir.path().join("approvals/demo.yaml"),
+        APPROVAL
+            .replace("server: postgres", "server: demo")
+            .replace(DIGEST, &digest),
+    )
+    .unwrap();
+    let r = call(
+        &k.admin(),
+        &json!({"type":"install-package","server":"demo","digest":digest}),
+    )
+    .await
+    .unwrap();
+    assert!(r.accepted, "{:?}", r.reasons);
+    assert!(k
+        .dir
+        .path()
+        .join("packages/demo")
+        .join(hex)
+        .join("hello")
+        .is_file());
+
+    let audit = k.audit();
+    assert_eq!(audit[0]["request"], json!({"type":"stage-package"}));
+    assert_eq!(
+        audit[0]["result"]["digest"], digest,
+        "the digest is audited"
+    );
+    assert_eq!(audit[1]["result"]["existing"], false);
+    k.task.abort();
+}
+
+#[tokio::test]
+async fn descriptors_are_refused_with_any_other_request_and_required_for_staging() {
+    use std::os::unix::io::AsFd;
+    let k = start(us(), None);
+    let file = archive_fd(&tiny_archive());
+    let r = call_with_fd(&k.admin(), &json!({"type":"rerender"}), file.as_fd())
+        .await
+        .unwrap();
+    assert!(!r.accepted);
+    assert_eq!(
+        r.reasons,
+        ["a file descriptor was sent with a rerender request; only stage-package takes one"]
+    );
+    let r = call_with_fd(
+        &k.units(),
+        &json!({"type":"profile","server":"x"}),
+        file.as_fd(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        r.reasons[0].contains("only stage-package takes one"),
+        "{:?}",
+        r.reasons
+    );
+
+    let r = call(&k.admin(), &json!({"type":"stage-package"}))
+        .await
+        .unwrap();
+    assert!(!r.accepted);
+    assert!(
+        r.reasons[0].contains("exactly one file descriptor"),
+        "{:?}",
+        r.reasons
+    );
+    let r = call_with_fd(
+        &k.admin(),
+        &json!({"type":"stage-package","path":"/tmp/x.tar"}),
+        file.as_fd(),
+    )
+    .await
+    .unwrap();
+    assert!(r.reasons[0].contains("unknown field"), "{:?}", r.reasons);
+    // A stage-package on the units socket never reaches the handler.
+    let r = call_with_fd(&k.units(), &json!({"type":"stage-package"}), file.as_fd())
+        .await
+        .unwrap();
+    assert_eq!(
+        r.reasons,
+        ["stage-package requests are not accepted on this socket"]
+    );
+    assert!(
+        !k.dir.path().join("quarantine").exists(),
+        "nothing was staged"
     );
     k.task.abort();
 }

@@ -1,7 +1,7 @@
 # Phase 4 Plan: kbi-apply
 
 Date: 2026-11-10
-Status: Approved 2026-11-11; Phase 4a in progress
+Status: Approved 2026-11-11; Phase 4a complete (sections 1 to 5); Phase 4b next
 References: architecture.md sections 3.4, 3.10, 9, 10 and 15 (Phase 4); ADR-0008, ADR-0009, ADR-0010, ADR-0011, ADR-0020, ADR-0021, ADR-0022, ADR-0024, ADR-0025 d4
 
 ## Goal
@@ -294,5 +294,21 @@ These decisions are recorded in **ADR-0029** (and ADR-0028 for path grants and R
 
 **Root's decisions in the scope check** (2026-11-30 and 2026-12-01) are recorded in **ADR-0043**, before coding: POSIX ustar and pax only, with the pax keys GNU tar and Python write accepted and ignored; `git archive`'s comment-only global header; `.` components dropped; the descriptor read with `recvmsg` and only with `stage-package`; one request at a time, with a 30-second archive read timeout; quarantine entries named by hex and unpacked in a private staging directory; expiry swept on every stage request; no output record for packages, and a removal function limited to `packages/<server>/<hex>/`; `result` in audit records; Phase 4a's root-only checks in section 10.
 
-Decisions made while building the section are recorded in a further ADR, committed with it.
+Decisions made while building the section are recorded in **ADR-0044**, committed with it. The list below is the working record; where it and ADR-0044 differ, the ADR is right.
+
+1. **Link targets climb only at their start** (narrows ADR-0010 d9). Checking each link lexically on its own is not enough: `sub/up -> ..` and `s -> sub/up/..` each stay inside lexically, but `s` reaches the package's parent at run time. With every `..` before the first name, each climb is through real directories kbi-apply created.
+2. **Control characters** are refused in paths and link targets.
+3. **Limits** apply to normalized paths; link targets are at most 255 bytes; the stream limit is 2 GiB; pax headers are at most 8 KiB.
+4. **Strict headers:** the checksum is verified; numeric fields are strict octal; base-256 is refused; times, owners and device fields are not read.
+5. **The end marker** (two zero blocks) is required; a zero block before a header, or a missing or half marker, rejects the archive.
+6. **Entries:** type `7` refused; a file or link named like a directory refused; a directory or link with content refused; `./` accepted only as a directory and not counted; sizes checked from headers before content is read.
+7. **Durability and safety:** one `syncfs` before the rename into quarantine; directory syncs after renames; `renameat2` with `RENAME_NOREPLACE`; quarantine and packages set to 0755 on every use; `O_PATH` descriptors refused.
+8. **Replies:** stage returns `digest`, `entries`, `bytes`, `existing`, `swept`, `notes`; a sweep failure is a note; install returns `installed` and `existing`.
+9. **Sweep and removal:** the sweep touches only `.staging-*` and 64-hex names; removal descends at most 64 levels, refuses mount points by device and mount ID, and leaves an emptied `packages/<server>`.
+10. **Protocol:** both sockets read with `recvmsg`, one frame at a time; at most four descriptors per frame, more closes the connection; descriptors are close-on-exec; `call_with_fd` in the protocol crate; staging on a blocking thread under the lock.
+11. **Tests:** archives from GNU tar (pax, ustar, `-C dir .`), Python and `git archive`; 38 hostile archives; limits, modes, digest, restaging, sweep, pipes, timeouts, descriptor kinds, install and removal; a separate test binary for the umask; socket-level staging, install, the audited digest and refused descriptors. 393 tests pass in CI, up from 363.
+
+**Found while testing:**
+- A pax test case in `tar.rs` expected `12 path=abc\n` to be rejected as a length mismatch; it is exactly 12 bytes and valid. The test was wrong, not the reader; it now checks `13 path=abc\n`, and that the exact length is accepted.
+- Review found that `quarantine` and `packages` took their mode from the umask (0700 under umask 077). They are now set to 0755 explicitly; the umask test fails without the fix (it was run both ways).
 

@@ -19,6 +19,8 @@ pub struct Layout {
     pub approvals_dir: PathBuf,
     /// Installed packages: `/var/lib/kbi/packages`.
     pub packages_dir: PathBuf,
+    /// Staged packages: `/var/lib/kbi/quarantine` (ADR-0043 d10).
+    pub quarantine_dir: PathBuf,
     /// The group that may read profiles and the catalog: `kbi-kernel`.
     pub kernel_gid: Option<u32>,
 }
@@ -33,6 +35,7 @@ impl Layout {
             credentials_dir: "/etc/kbi/credentials".into(),
             approvals_dir: "/etc/kbi/approvals".into(),
             packages_dir: "/var/lib/kbi/packages".into(),
+            quarantine_dir: "/var/lib/kbi/quarantine".into(),
             kernel_gid: crate::peer::group_gid("kbi-kernel"),
         }
     }
@@ -47,6 +50,7 @@ impl Layout {
             credentials_dir: root.join("credentials"),
             approvals_dir: root.join("approvals"),
             packages_dir: root.join("packages"),
+            quarantine_dir: root.join("quarantine"),
             kernel_gid: None,
         }
     }

@@ -77,7 +77,8 @@ impl AuditLog {
         f.write_all(&line)
     }
 
-    /// The record for one request.
+    /// The record for one request, with the reply's result when it has one,
+    /// such as a staged archive's digest (ADR-0043 d14).
     pub fn record(
         channel: &str,
         peer_uid: u32,
@@ -85,15 +86,20 @@ impl AuditLog {
         request: &Value,
         accepted: bool,
         reasons: &[String],
+        result: Option<&Value>,
     ) -> Value {
-        json!({
+        let mut record = json!({
             "time": rfc3339(SystemTime::now()),
             "channel": channel,
             "peer": { "uid": peer_uid, "pid": peer_pid },
             "request": request,
             "accepted": accepted,
             "reasons": reasons,
-        })
+        });
+        if let Some(result) = result {
+            record["result"] = result.clone();
+        }
+        record
     }
 }
 

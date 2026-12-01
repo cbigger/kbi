@@ -1,7 +1,7 @@
-# Briefing: the work remaining after Phase 4a section 4
+# Briefing: the work remaining after Phase 4a
 
-Date: 2026-11-17
-For: a new session with no conversation history. Read `docs/plans/README.md` first: it is the working standard and is not optional. Then read `docs/plans/handoff-phase-4a-section-4.md` for the section in progress.
+Date: 2026-11-17; updated 2026-12-01, when Phase 4a was completed
+For: a new session with no conversation history. Read `docs/plans/README.md` first: it is the working standard and is not optional. Then read `docs/plans/phase-4-plan.md`, whose section logs and ADRs (ADR-0029 to ADR-0032, ADR-0043, ADR-0044) record Phase 4a. `docs/plans/handoff-phase-4a-section-4.md` is kept as a record of that section's handoff.
 
 ## How to use the documents
 
@@ -21,7 +21,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
 | Kernel: router and driver | Phases 1 to 3 complete: routing, names and URIs, listings and cache, tiers and meta-tools, lifecycle, logging, failure diagnosis, permission refresh and revocation | `kernel/`; architecture.md 2 (source tree), 7, 12, 13 |
 | `kbi` CLI | `connect` and `server reset` only | `cli/` |
 | core-fs | Read tools only: `read_file`, `list_directory`, SKILL.md | `servers/core-fs/` |
-| kbi-apply | Phase 4a sections 1 to 4 | `apply/`, `crates/kbi-apply-protocol/` |
+| kbi-apply | Phase 4a complete: protocol, outputs, checks, rendering and packages | `apply/`, `crates/kbi-apply-protocol/` |
 | Shared crates | `kbi-names`, `kbi-manifest`, `kbi-tiers`, `kbi-server`, `kbi-apply-protocol` | `crates/` |
 | policy, registry | Old Revision 2 code, compiled but not yet reworked | `servers/policy/`, `servers/registry/` |
 | agent-gateway, sampling | Empty placeholders | `servers/` |
@@ -35,12 +35,7 @@ For: a new session with no conversation history. Read `docs/plans/README.md` fir
 ### 4a: kbi-apply's core
 
 - **Section 4, rendering:** done; its decisions are in the Phase 4 plan's log. Root's answers there also settle the syscall groups, Ring 0 capabilities (ADR-0028) and the package-directory naming.
-- **Section 5, packages:**
-  - sources: ADR-0010 d7 to d11; ADR-0021 d1 to d3; ADR-0043 (root's decisions from the scope check); architecture.md 10.4; register section 17;
-  - write our own strict tar reader;
-  - the archive arrives as a file descriptor over SCM_RIGHTS;
-  - quarantine, then install by digest, with expiry;
-  - hostile archive fixtures in CI.
+- **Section 5, packages:** done (ADR-0043 for root's decisions, ADR-0044 for the build's). 4a's root-only checks run in section 10 (ADR-0043 d15).
 
 ### 4b: accounts and integration
 

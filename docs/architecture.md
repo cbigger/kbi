@@ -2,7 +2,7 @@
 
 ## Architectural Plan
 
-Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0043 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
+Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-package-1.md) and ADR-0007 to ADR-0044 (docs/adr/). The decisions in force are listed by topic in docs/adr/kbi-decision-register.md. Section references in this document are to Revision 3 unless stated otherwise.
 
 ### Changes in this revision
 
@@ -28,6 +28,7 @@ Revision 3, 2026-11-05. Incorporates ADR-0001 to ADR-0006 (docs/adr/kbi-adr-pack
 - **YAML and the catalog.** kbi-apply parses no package-supplied YAML; it reads root-authored records. The kernel learns installed servers from a catalog kbi-apply generates from approval records (ADR-0027; 10.1, 10.3).
 - **Decisions from Phases 1 and 2.** `kbi server reset` also starts the socket; listings are fetched over agents' own sessions; `dev.kbi/originalName` marks mapped names only; there is no non-systemd running mode (ADR-0026).
 - **Path grants and Ring 0 capabilities.** Path grants are binds. A shared server with a grant under a home directory gets `ProtectHome=tmpfs`, and Ring 2 hides a directory holding a grant with an empty tmpfs rather than making it inaccessible, so a grant beneath a hidden directory is not silently unreachable. Capabilities are refused at Ring 2 only, so Ring 0 may have them (ADR-0028; 3.4, 3.9).
+- **Decisions from packages (Phase 4a section 5).** Link targets climb only at their start, so no combination of links leaves a package; control characters refused in paths; a 2 GiB stream limit and a required end marker; `renameat2` without replacement and one `syncfs` per stage; descriptors refused on both sockets (ADR-0044; 10.4).
 - **Packages: root's decisions before section 5.** POSIX ustar and pax only, with the pax keys common tools write; `git archive`'s comment header; `./` paths; the descriptor read with `recvmsg`; quarantine entries named by hex and staged privately; expiry swept on every stage; no output record for packages; `result` in audit records; Phase 4a's root-only checks with 4b's (ADR-0043; 3.4, 10.4).
 - **Revision 3's own details as an ADR.** The sixteen details written when this revision was assembled, kept until now only in register section 26, are recorded as ADR-0042. None changes a decision.
 - **Verification stays on Debian.** The planned run on a second distribution is dropped. The userdb back end is checked on a Debian host with `systemd-userdbd` installed (ADR-0041; Appendix A).
@@ -240,6 +241,7 @@ kbi/
 │
 ├── apply/                              # kbi-apply, runs as root
 │   ├── tests/protocol.rs               # the request loop over real sockets on temporary paths
+│   ├── tests/package.rs                # archives from real tools, hostile archives, install
 │   ├── tests/render.rs                 # golden units (tests/golden/), round trip, hostile values
 │   └── src/
 │       ├── main.rs                     # fds "units" and "admin" from systemd
@@ -254,7 +256,8 @@ kbi/
 │       ├── verify.rs                   # systemd-analyze verify before install
 │       ├── outputs.rs                  # hashes, atomic writes, saved edits, daemon-reload
 │       ├── audit.rs                    # append-only audit log
-│       ├── package/                    # strict tar reader, quarantine, digest-bound install
+│       ├── package/                    # staging, expiry, install, removal (mod.rs); the
+│       │                               #   strict tar reader (tar.rs); dirfd operations (fsops.rs)
 │       ├── accounts/                   # shadow-utils and userdb back ends; agent records
 │       │                               #   and server accounts
 │       └── notify.rs                   # kernel control socket
@@ -1997,10 +2000,10 @@ A package is an **uncompressed POSIX tar archive** (ustar or pax) with `kbi-mani
 1. **Handover.** The CLI passes the archive to kbi-apply as an open file descriptor (SCM_RIGHTS) with the `stage-package` request, never as a path. The descriptor must be a regular file or a pipe. kbi-apply reads the admin socket with `recvmsg`, so a descriptor is never silently dropped, and rejects one sent with any other request. It computes the archive's SHA-256 digest while reading, and gives up after 30 seconds without data (ADR-0043 d8, d9).
 2. **Format.** Headers must carry the POSIX magic. GNU-format archives, which plain `tar -cf` writes on GNU systems, are rejected with an error naming `tar --format=pax`. Pax headers may hold `path`, `linkpath` and `size`, which are used, and `mtime`, `atime`, `ctime`, `uid`, `gid`, `uname` and `gname`, which are ignored; any other key rejects the archive. A pax global header is accepted only when it holds `comment` alone, as `git archive` writes. Only zero bytes may follow the end-of-archive marker (ADR-0043 d1 to d3, d7).
 3. **Strict unpacking** into `/var/lib/kbi/quarantine/<hex>/`, named by the digest's hex part:
-   - **Accepted:** regular files, directories, and relative symlinks that stay inside the tree. `.` path components are dropped, so `./a.txt` is `a.txt`.
-   - **Rejected:** absolute or escaping symlinks, hardlinks, devices, FIFOs, sockets, paths with `..`, absolute paths and non-UTF-8 paths, and a repeated path other than an existing directory. Any one rejected entry rejects the whole archive.
+   - **Accepted:** regular files, directories, and relative symlinks that stay inside the tree, with any `..` components at the start of the target only, so that no combination of links can climb out (ADR-0044 d1). `.` path components are dropped, so `./a.txt` is `a.txt`.
+   - **Rejected:** absolute or escaping symlinks, hardlinks, devices, FIFOs, sockets, paths with `..`, absolute paths, non-UTF-8 paths and control characters, and a repeated path other than an existing directory. Any one rejected entry rejects the whole archive.
    - **Normalized:** setuid, setgid and sticky bits are stripped. Files become 0644, or 0755 if any execute bit was set. Directories become 0755, and missing parents are created. Everything is owned by root:root. Timestamps are not kept.
-   - **Limits:** 1 GiB total, 100,000 entries, 255-byte paths, depth 32.
+   - **Limits:** 1 GiB total, 100,000 entries, 255-byte paths and depth 32 after normalization, and a 2 GiB stream (ADR-0044 d3, d4).
    - **File creation:** every file is created with `openat` relative to a directory descriptor, with `O_NOFOLLOW`, `O_EXCL` and `O_CREAT`.
    - **Staging:** the archive is unpacked into a private `.staging-*` directory (0700) and renamed to its entry only when complete, so the registry never sees a partial package (ADR-0043 d4 to d6, d10).
    - **Modes:** quarantine directories are 0755, so the registry reads staged packages directly. A staged package is readable by local users, by design (ADR-0021 d1 to d3).
@@ -2725,5 +2728,6 @@ So far the systemd items have been checked only on Debian 13 with systemd 257 (A
 | 0041 | Fedora is not a target distribution |
 | 0042 | Details filled in when Revision 3 was assembled |
 | 0043 | Root's decisions for Phase 4a section 5 (packages), before coding |
+| 0044 | Decisions made while implementing Phase 4a section 5 (packages) |
 
-ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0043 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.
+ADR-0001 to ADR-0006 are in docs/adr/kbi-adr-package-1.md. ADR-0007 to ADR-0044 are individual files in docs/adr/. The decisions currently in force are listed by topic in docs/adr/kbi-decision-register.md, and the audit that led to Revision 3 is docs/adr/kbi-audit-2026-10-20.md.

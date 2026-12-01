@@ -2,7 +2,7 @@
 
 Date: 2026-10-21
 Status: Proposed
-Amended by: ADR-0015 (d12, d14); ADR-0016 (d3, d6); ADR-0019 (d3); ADR-0020 (d3, d16); ADR-0021 (d3, d9, d12); ADR-0022 (d3); ADR-0023 (d18); ADR-0027 (d3, d6, d7); ADR-0029 (d3, d10, d14); ADR-0043 (d7 to d10)
+Amended by: ADR-0015 (d12, d14); ADR-0016 (d3, d6); ADR-0019 (d3); ADR-0020 (d3, d16); ADR-0021 (d3, d9, d12); ADR-0022 (d3); ADR-0023 (d18); ADR-0027 (d3, d6, d7); ADR-0029 (d3, d10, d14); ADR-0043 (d7 to d10); ADR-0044 (d9)
 Supersedes: The package install, update and uninstall behaviour of the registry server (`servers/registry/src/repository.rs` and the `install`, `uninstall` and `update` tools); architecture.md Revision 2 section 5 opening paragraph (who writes sampling profiles), the `/etc/kbi/servers/` and `/etc/systemd/system/` entries of section 9, and step 10 of section 10 (profiles loaded only at startup)
 Amends: ADR-0002 decision 6 (approval record contents), ADR-0005 decisions 7 and 10 (egress allow-list and credential sources), ADR-0006 decisions 5 and 6, ADR-0008 decisions 3 and 12, ADR-0009 decision 11; Revision 2 sections 2, 3.7 to 3.10, 7, 9, 12 and 13
 Source: audit findings A4 and B7, and the registry path-traversal defect in Part 1.3 (kbi-audit-2026-10-20.md)

@@ -1,7 +1,8 @@
 //! Typed requests on the `units` socket (ADR-0008 d1 to d3; ADR-0020 d13;
 //! architecture.md section 5), parsed strictly, with every field checked
 //! against its own grammar. `spec/apply-request-schema.json` describes the
-//! same shapes.
+//! same shapes, and the package requests on the `admin` socket, whose types
+//! are in [`crate::package`].
 //!
 //! Checks against the ring floor and the approval record are in
 //! [`crate::checks`].
@@ -510,6 +511,8 @@ mod tests {
             match ex["type"].as_str().unwrap() {
                 "unit" | "per-agent-unit" => drop(parse::<UnitRequest>(ex).unwrap()),
                 "profile" => drop(parse::<ProfileRequest>(ex).unwrap()),
+                "stage-package" => drop(parse::<crate::package::StageRequest>(ex).unwrap()),
+                "install-package" => drop(parse::<crate::package::InstallRequest>(ex).unwrap()),
                 other => panic!("example of unknown type {other}"),
             }
         }
@@ -517,7 +520,12 @@ mod tests {
             examples[i].as_object().unwrap().keys().cloned().collect()
         };
         let unit_keys: Vec<String> = keys(0).into_iter().chain(keys(1)).collect();
-        for (def, have) in [("server-unit", unit_keys), ("profile", keys(2))] {
+        for (def, have) in [
+            ("server-unit", unit_keys),
+            ("profile", keys(2)),
+            ("stage-package", keys(3)),
+            ("install-package", keys(4)),
+        ] {
             for prop in schema["$defs"][def]["properties"]
                 .as_object()
                 .unwrap()

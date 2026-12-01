@@ -6,12 +6,13 @@
 //! across all connections, so host changes never interleave.
 
 use std::io;
+use std::os::unix::io::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kbi_apply_protocol::{
-    check, read_frame, write_frame, Channel, Envelope, FrameError, Reply, RequestType,
+    check, read_frame_fds, write_frame, Channel, Envelope, Frame, FrameError, Reply, RequestType,
 };
 use serde_json::{json, Value};
 use tokio::net::{UnixListener, UnixStream};
@@ -22,6 +23,7 @@ use tracing::{error, info, warn};
 use crate::audit::AuditLog;
 use crate::layout::Layout;
 use crate::outputs::{Applied, Outputs, RecordKey, Systemctl, Systemd};
+use crate::package::{self, PackageConfig};
 use crate::peer::{self, Peer, PeerRules};
 use crate::render::{Render, Renderer};
 use crate::verify::{unit_files, SystemdAnalyze, Verify};
@@ -41,8 +43,11 @@ pub struct ApplyConfig {
     /// Exit after this long with no connection; systemd starts kbi-apply
     /// again on the next one.
     pub idle_exit: Option<Duration>,
-    /// A connection that sends nothing for this long is closed.
+    /// A connection that sends nothing for this long is closed; so is a
+    /// package archive that sends nothing for this long (ADR-0043 d9).
     pub read_timeout: Duration,
+    /// Quarantine expiry and the archive limits.
+    pub packages: PackageConfig,
 }
 
 impl ApplyConfig {
@@ -58,6 +63,7 @@ impl ApplyConfig {
             },
             idle_exit: Some(Duration::from_secs(60)),
             read_timeout: Duration::from_secs(30),
+            packages: PackageConfig::default(),
         }
     }
 }
@@ -67,6 +73,8 @@ pub struct Handler {
     outputs: Outputs,
     render: Box<dyn Render>,
     verify: Box<dyn Verify>,
+    layout: crate::layout::Layout,
+    packages: PackageConfig,
 }
 
 /// What an applied request did, for the reply and the audit log.
@@ -83,9 +91,27 @@ fn summary(key: &RecordKey, applied: &Applied) -> Value {
 }
 
 impl Handler {
-    fn handle(&mut self, request: &Envelope, _peer: &Peer) -> Reply {
+    /// Handle one checked request. Only `stage-package` takes a descriptor;
+    /// one sent with anything else is closed and the request rejected
+    /// (ADR-0043 d8).
+    async fn handle(&mut self, request: &Envelope, _peer: &Peer, fds: Vec<OwnedFd>) -> Reply {
+        if request.kind == RequestType::StagePackage {
+            return self.stage(&request.body, fds).await;
+        }
+        if !fds.is_empty() {
+            return Reply::rejected(vec![format!(
+                "a file descriptor was sent with a {} request; only stage-package takes one",
+                request.kind.name()
+            )]);
+        }
         match request.kind {
             RequestType::Rerender => self.rerender(),
+            RequestType::InstallPackage => {
+                match package::install_request(&self.layout, &request.body) {
+                    Ok(result) => Reply::accepted(Some(result)),
+                    Err(reasons) => Reply::rejected(reasons),
+                }
+            }
             RequestType::Unit | RequestType::PerAgentUnit | RequestType::Profile => {
                 match self.apply(request.kind.name(), &request.body) {
                     Ok((key, applied)) => Reply::accepted(Some(summary(&key, &applied))),
@@ -96,6 +122,29 @@ impl Handler {
                 "{} requests are not available in this build yet",
                 other.name()
             )]),
+        }
+    }
+
+    /// Stage the archive passed as the request's one descriptor. The work
+    /// runs on a blocking thread; the caller holds the one-request lock
+    /// throughout (ADR-0043 d9).
+    async fn stage(&mut self, body: &Value, mut fds: Vec<OwnedFd>) -> Reply {
+        if let Err(reasons) = package::check_stage_request(body) {
+            return Reply::rejected(reasons);
+        }
+        if fds.len() != 1 {
+            return Reply::rejected(vec![format!(
+                "a stage-package request needs exactly one file descriptor, the archive; it came with {}",
+                fds.len()
+            )]);
+        }
+        let archive = fds.remove(0);
+        let layout = self.layout.clone();
+        let cfg = self.packages.clone();
+        match tokio::task::spawn_blocking(move || package::stage(&layout, &cfg, archive)).await {
+            Ok(Ok(staged)) => Reply::accepted(Some(staged.to_json())),
+            Ok(Err(reasons)) => Reply::rejected(reasons),
+            Err(e) => Reply::rejected(vec![format!("staging failed: {e}")]),
         }
     }
 
@@ -165,6 +214,7 @@ impl Shared {
             request,
             reply.accepted,
             &reply.reasons,
+            reply.result.as_ref(),
         );
         if let Err(e) = self.audit.append(&record) {
             error!(error = %e, record = %record, "cannot write the apply audit log");
@@ -211,14 +261,17 @@ async fn connection(shared: Arc<Shared>, channel: Channel, mut stream: UnixStrea
         return;
     }
     loop {
-        let frame = tokio::time::timeout(shared.read_timeout, read_frame(&mut stream)).await;
-        let bytes = match frame {
+        // Every frame is read with recvmsg, so a descriptor is never dropped
+        // unseen; only stage-package may carry one (ADR-0043 d8).
+        let frame = tokio::time::timeout(shared.read_timeout, read_frame_fds(&stream)).await;
+        let (bytes, fds) = match frame {
             Err(_) | Ok(Ok(None)) => return,
-            Ok(Ok(Some(bytes))) => bytes,
+            Ok(Ok(Some(Frame { body, fds }))) => (body, fds),
             Ok(Err(FrameError::Io(_))) => return,
             Ok(Err(e)) => {
-                // Oversized or empty: answered, then the connection is
-                // closed, because the stream cannot be resynchronised.
+                // Oversized, empty or with too many descriptors: answered,
+                // then the connection is closed, because the stream cannot
+                // be resynchronised.
                 let reply = Reply::rejected(vec![e.to_string()]);
                 shared.audit(channel, &peer, &Value::Null, &reply);
                 let _ = send(&mut stream, &reply).await;
@@ -230,7 +283,7 @@ async fn connection(shared: Arc<Shared>, channel: Channel, mut stream: UnixStrea
                 let mut handler = shared.handler.lock().await;
                 // Nothing changes the host unless it can be recorded.
                 let reply = match shared.audit.writable() {
-                    Ok(()) => handler.handle(&envelope, &peer),
+                    Ok(()) => handler.handle(&envelope, &peer, fds).await,
                     Err(e) => {
                         error!(error = %e, path = %shared.audit.path().display(), "the apply audit log cannot be written; refusing requests");
                         Reply::rejected(vec![format!(
@@ -290,6 +343,7 @@ pub async fn serve_with(
         config.layout.output_roots(),
         systemd,
     );
+    let layout = config.layout.clone();
     let shared = Arc::new(Shared {
         rules: config.rules.clone(),
         audit: AuditLog::new(config.audit_log.clone()),
@@ -298,6 +352,8 @@ pub async fn serve_with(
             outputs,
             render,
             verify,
+            layout,
+            packages: config.packages.clone(),
         }),
     });
     let mut connections = JoinSet::new();

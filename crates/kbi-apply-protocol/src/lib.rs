@@ -7,21 +7,31 @@
 //! - **Every string** in a request, keys included, is refused if it contains
 //!   a control character.
 //! - **Replies** are synchronous: accepted, or rejected with reasons.
+//! - **File descriptors.** kbi-apply reads with `recvmsg`, so a descriptor
+//!   sent as SCM_RIGHTS with a frame's bytes is received, never silently
+//!   dropped. Only `stage-package` takes one: the package archive
+//!   (ADR-0010 d8, ADR-0043 d8).
 //!
 //! The request bodies themselves are typed and parsed strictly by kbi-apply,
 //! type by type.
 
 use std::io;
+use std::os::unix::io::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest};
 use tokio::net::UnixStream;
 
 /// Largest message in either direction (ADR-0008 d2).
 pub const MAX_MESSAGE: usize = 64 * 1024;
+
+/// The most file descriptors received with one frame. More are a protocol
+/// error: the kernel closes those that do not fit, and the stream cannot be
+/// trusted after that.
+pub const MAX_FDS: usize = 4;
 
 /// The two sockets kbi-apply listens on (ADR-0008 d11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -196,6 +206,8 @@ pub enum FrameError {
     TooLarge(usize),
     #[error("empty message")]
     Empty,
+    #[error("more than {MAX_FDS} file descriptors were sent with one message")]
+    TooManyFds,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -221,6 +233,140 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8
     Ok(Some(body))
 }
 
+/// One message as kbi-apply receives it: the body, and any file descriptors
+/// that arrived with its bytes.
+#[derive(Debug)]
+pub struct Frame {
+    pub body: Vec<u8>,
+    pub fds: Vec<OwnedFd>,
+}
+
+/// A control buffer for `recvmsg`, aligned for `cmsghdr`.
+#[repr(C, align(8))]
+struct ControlBuf([u8; 64]);
+
+/// One `recvmsg` of at most `buf.len()` bytes. Descriptors that arrive are
+/// pushed to `fds`, close-on-exec.
+fn recv_some(fd: RawFd, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<(usize, bool)> {
+    // SAFETY: CMSG_SPACE is a pure size computation.
+    let space =
+        unsafe { libc::CMSG_SPACE((MAX_FDS * std::mem::size_of::<RawFd>()) as u32) } as usize;
+    let mut control = ControlBuf([0; 64]);
+    debug_assert!(space <= control.0.len());
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: a zeroed msghdr is valid; the pointers set below outlive the call.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.0.as_mut_ptr().cast();
+    msg.msg_controllen = space as _;
+    // SAFETY: fd is an open socket; msg describes valid buffers.
+    let n = unsafe { libc::recvmsg(fd, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel filled msg_control up to msg_controllen; the CMSG
+    // macros walk only within it.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(cmsg) as *const RawFd;
+                let len = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                for i in 0..len / std::mem::size_of::<RawFd>() {
+                    fds.push(OwnedFd::from_raw_fd(std::ptr::read_unaligned(data.add(i))));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    Ok((n as usize, msg.msg_flags & libc::MSG_CTRUNC != 0))
+}
+
+/// Fill `buf` exactly, receiving descriptors on the way. `Ok(false)` is a
+/// clean end of stream before the first byte.
+async fn recv_exact(
+    stream: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+) -> Result<bool, FrameError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        stream.readable().await?;
+        let got = stream.try_io(Interest::READABLE, || {
+            recv_some(stream.as_raw_fd(), &mut buf[filled..], fds)
+        });
+        match got {
+            Ok((_, true)) => return Err(FrameError::TooManyFds),
+            Ok((0, _)) if filled == 0 => return Ok(false),
+            Ok((0, _)) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+            Ok((n, _)) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(true)
+}
+
+/// Read one message from a Unix socket with `recvmsg`, with any descriptors
+/// sent alongside it. Each call reads exactly one frame's bytes, so a
+/// descriptor is always attributed to the frame it was sent with.
+/// `Ok(None)` is a clean end of stream between messages.
+pub async fn read_frame_fds(stream: &UnixStream) -> Result<Option<Frame>, FrameError> {
+    let mut fds = Vec::new();
+    let mut len = [0u8; 4];
+    if !recv_exact(stream, &mut len, &mut fds).await? {
+        return Ok(None);
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len == 0 {
+        return Err(FrameError::Empty);
+    }
+    if len > MAX_MESSAGE {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut body = vec![0u8; len];
+    if !recv_exact(stream, &mut body, &mut fds).await? {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
+    Ok(Some(Frame { body, fds }))
+}
+
+/// One `sendmsg` of `buf`, with `fd` attached as SCM_RIGHTS.
+fn send_with_fd(sock: RawFd, buf: &[u8], fd: RawFd) -> io::Result<usize> {
+    let mut control = ControlBuf([0; 64]);
+    // SAFETY: CMSG_SPACE is a pure size computation.
+    let space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) } as usize;
+    let mut iov = libc::iovec {
+        iov_base: buf.as_ptr() as *mut _,
+        iov_len: buf.len(),
+    };
+    // SAFETY: a zeroed msghdr is valid; the pointers set below outlive the call.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.0.as_mut_ptr().cast();
+    msg.msg_controllen = space as _;
+    // SAFETY: the control buffer holds one cmsghdr with room for one fd.
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(cmsg) as *mut RawFd, fd);
+    }
+    // SAFETY: sock is an open socket; msg describes valid buffers.
+    let n = unsafe { libc::sendmsg(sock, &msg, libc::MSG_NOSIGNAL) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}
+
 /// Write one message.
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<(), FrameError> {
     if body.is_empty() {
@@ -242,7 +388,40 @@ pub async fn call(socket: &Path, request: &Value) -> io::Result<Reply> {
     write_frame(&mut stream, &body)
         .await
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-    let reply = read_frame(&mut stream)
+    read_reply(&mut stream).await
+}
+
+/// Send one request with a file descriptor attached, such as a
+/// `stage-package` request and its archive, and wait for the reply. The
+/// descriptor travels with the frame's first bytes.
+pub async fn call_with_fd(socket: &Path, request: &Value, fd: BorrowedFd<'_>) -> io::Result<Reply> {
+    let mut stream = UnixStream::connect(socket).await?;
+    let body = serde_json::to_vec(request)?;
+    if body.len() > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            FrameError::TooLarge(body.len()).to_string(),
+        ));
+    }
+    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    let sent = loop {
+        stream.writable().await?;
+        match stream.try_io(Interest::WRITABLE, || {
+            send_with_fd(stream.as_raw_fd(), &frame, fd.as_raw_fd())
+        }) {
+            Ok(n) => break n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    stream.write_all(&frame[sent..]).await?;
+    stream.flush().await?;
+    read_reply(&mut stream).await
+}
+
+async fn read_reply(stream: &mut UnixStream) -> io::Result<Reply> {
+    let reply = read_frame(stream)
         .await
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
         .ok_or_else(|| {
@@ -258,6 +437,7 @@ pub async fn call(socket: &Path, request: &Value) -> io::Result<Reply> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::io::AsFd;
 
     #[tokio::test]
     async fn frames_round_trip_and_limits_hold() {
@@ -297,6 +477,130 @@ mod tests {
             write_frame(&mut a, &vec![b'x'; MAX_MESSAGE + 1]).await,
             Err(FrameError::TooLarge(_))
         ));
+    }
+
+    /// Send `frame` with `fds` attached to its first byte.
+    fn send_fds(sock: RawFd, frame: &[u8], fds: &[RawFd]) {
+        let mut control = ControlBuf([0; 64]);
+        let space = unsafe { libc::CMSG_SPACE(std::mem::size_of_val(fds) as u32) } as usize;
+        assert!(space <= control.0.len());
+        let mut iov = libc::iovec {
+            iov_base: frame.as_ptr() as *mut _,
+            iov_len: frame.len(),
+        };
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.0.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(&msg);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of_val(fds) as u32) as _;
+            std::ptr::copy_nonoverlapping(
+                fds.as_ptr(),
+                libc::CMSG_DATA(cmsg) as *mut RawFd,
+                fds.len(),
+            );
+            assert_eq!(libc::sendmsg(sock, &msg, 0), frame.len() as isize);
+        }
+    }
+
+    fn framed(body: &[u8]) -> Vec<u8> {
+        let mut f = (body.len() as u32).to_be_bytes().to_vec();
+        f.extend_from_slice(body);
+        f
+    }
+
+    #[tokio::test]
+    async fn descriptors_arrive_with_their_own_frame() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let file = tempfile::tempfile().unwrap();
+        // A plain frame, then one carrying a descriptor, then a plain one.
+        client.write_all(&framed(b"{\"n\":1}")).await.unwrap();
+        send_fds(
+            client.as_raw_fd(),
+            &framed(b"{\"n\":2}"),
+            &[file.as_raw_fd()],
+        );
+        client.write_all(&framed(b"{\"n\":3}")).await.unwrap();
+        drop(client);
+        let one = read_frame_fds(&server).await.unwrap().unwrap();
+        assert_eq!(one.body, b"{\"n\":1}");
+        assert!(one.fds.is_empty());
+        let two = read_frame_fds(&server).await.unwrap().unwrap();
+        assert_eq!(two.body, b"{\"n\":2}");
+        assert_eq!(two.fds.len(), 1);
+        // The received descriptor is the same open file, close-on-exec.
+        let mut a: libc::stat = unsafe { std::mem::zeroed() };
+        let mut b: libc::stat = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::fstat(file.as_raw_fd(), &mut a);
+            libc::fstat(two.fds[0].as_raw_fd(), &mut b);
+        }
+        assert_eq!((a.st_dev, a.st_ino), (b.st_dev, b.st_ino));
+        let flags = unsafe { libc::fcntl(two.fds[0].as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        let three = read_frame_fds(&server).await.unwrap().unwrap();
+        assert!(three.fds.is_empty());
+        assert!(read_frame_fds(&server).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn too_many_descriptors_are_a_protocol_error() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let files: Vec<_> = (0..MAX_FDS + 1)
+            .map(|_| tempfile::tempfile().unwrap())
+            .collect();
+        let raw: Vec<RawFd> = files.iter().map(|f| f.as_raw_fd()).collect();
+        send_fds(client.as_raw_fd(), &framed(b"{}"), &raw);
+        assert!(matches!(
+            read_frame_fds(&server).await,
+            Err(FrameError::TooManyFds)
+        ));
+    }
+
+    #[tokio::test]
+    async fn framing_limits_hold_over_recvmsg_too() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all(&((MAX_MESSAGE + 1) as u32).to_be_bytes())
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_frame_fds(&server).await,
+            Err(FrameError::TooLarge(_))
+        ));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&10u32.to_be_bytes()).await.unwrap();
+        client.write_all(b"short").await.unwrap();
+        drop(client);
+        assert!(matches!(
+            read_frame_fds(&server).await,
+            Err(FrameError::Io(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn call_with_fd_delivers_the_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let frame = read_frame_fds(&s).await.unwrap().unwrap();
+            let n = frame.fds.len();
+            let body = serde_json::to_vec(&Reply::accepted(Some(json!({ "fds": n })))).unwrap();
+            write_frame(&mut s, &body).await.unwrap();
+            frame.body
+        });
+        let file = tempfile::tempfile().unwrap();
+        let reply = call_with_fd(&path, &json!({"type":"stage-package"}), file.as_fd())
+            .await
+            .unwrap();
+        assert_eq!(reply.result, Some(json!({ "fds": 1 })));
+        assert_eq!(server.await.unwrap(), br#"{"type":"stage-package"}"#);
     }
 
     #[test]
